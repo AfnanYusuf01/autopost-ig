@@ -74,6 +74,14 @@ def bio_hub_home():
     return HTMLResponse(render_bio_hub_html(cfg, items))
 
 
+@app.get("/static/avatar.jpg")
+def serve_avatar():
+    avatar_path = cfg.root / "bot" / "assets" / "avatar.jpg"
+    if not avatar_path.exists():
+        raise HTTPException(status_code=404, detail="Avatar not found")
+    return FileResponse(str(avatar_path), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/bio-covers/{filename}")
 def serve_bio_cover(filename: str):
     if not _COVER_NAME_RE.match(filename) or ".." in filename:

@@ -84,6 +84,7 @@ def render_bio_hub_html(cfg: Config, resources: list[dict[str, Any]]) -> str:
     total_count = len(items)
     canonical = cfg.bio_public_url or ""
     meta_og_url = f'<meta property="og:url" content="{html.escape(canonical)}">' if canonical else ""
+    meta_og_img = f'<meta property="og:image" content="{html.escape(canonical)}/static/avatar.jpg">' if canonical else ""
 
     return f"""<!doctype html>
 <html lang="id">
@@ -91,12 +92,14 @@ def render_bio_hub_html(cfg: Config, resources: list[dict[str, Any]]) -> str:
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#090d16">
+  <link rel="icon" type="image/jpeg" href="/static/avatar.jpg">
   <title>{html.escape(display_name)} — Arsip Repo, Berita AI &amp; Sumber Reels</title>
   <meta name="description" content="{html.escape(tagline)}. Cari link repo GitHub, berita AI terbaru, dan sumber lengkap setiap video {html.escape(handle_clean)}.">
   <meta property="og:title" content="{html.escape(display_name)} — Arsip Sumber Reels">
   <meta property="og:description" content="{html.escape(tagline)}">
   <meta property="og:type" content="website">
   {meta_og_url}
+  {meta_og_img}
   <style>
     :root {{
       --bg: #090d16;
@@ -158,20 +161,16 @@ def render_bio_hub_html(cfg: Config, resources: list[dict[str, Any]]) -> str:
       gap: 14px;
       align-items: center;
     }}
-    .monogram {{
-      flex: 0 0 60px;
-      width: 60px;
-      height: 60px;
-      border-radius: 18px;
-      background: linear-gradient(135deg, #f97316, #ea580c 52%, #0284c7 140%);
-      display: grid;
-      place-items: center;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-weight: 800;
-      font-size: 22px;
-      letter-spacing: -0.04em;
-      color: #fff;
-      box-shadow: 0 10px 28px rgba(249,115,22,0.28);
+    .avatar {{
+      flex: 0 0 64px;
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      object-fit: cover;
+      object-position: center;
+      border: 2px solid rgba(249,115,22,0.7);
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+      background: #0f172a;
     }}
     .hero-info {{ min-width: 0; flex: 1; }}
     .hero-name-row {{
@@ -207,10 +206,11 @@ def render_bio_hub_html(cfg: Config, resources: list[dict[str, Any]]) -> str:
     .hero-actions {{
       position: relative;
       z-index: 1;
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
+      display: flex;
       margin-top: 16px;
+    }}
+    .hero-actions .btn {{
+      width: 100%;
     }}
     .btn {{
       display: inline-flex;
@@ -475,96 +475,38 @@ def render_bio_hub_html(cfg: Config, resources: list[dict[str, Any]]) -> str:
     }}
     .empty h3 {{ margin: 0 0 6px; color: #fff; font-size: 16px; }}
     .empty p {{ margin: 0 0 14px; font-size: 13.5px; }}
-    /* Contact Section */
+    /* DM Callout Section */
     .contact {{
-      margin-top: 28px;
-      background: linear-gradient(170deg, rgba(17,24,39,0.95), rgba(10,15,26,0.98));
+      margin-top: 26px;
+      background: linear-gradient(170deg, rgba(17,24,39,0.92), rgba(10,15,26,0.96));
       border: 1px solid var(--border);
-      border-radius: 22px;
-      padding: 22px 20px;
+      border-radius: 20px;
+      padding: 20px;
+      text-align: center;
     }}
     .contact h2 {{
-      margin: 0 0 4px;
-      font-size: 18px;
+      margin: 0 0 6px;
+      font-size: 16.5px;
       font-weight: 800;
       color: #fff;
     }}
     .contact-sub {{
-      margin: 0 0 14px;
+      margin: 0 auto 14px;
+      max-width: 460px;
       font-size: 13.5px;
       line-height: 1.5;
       color: var(--muted);
     }}
-    .contact-quick {{
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 12px 14px;
-      border-radius: 14px;
-      background: #0b1120;
-      border: 1px solid var(--border);
-      margin-bottom: 16px;
-      flex-wrap: wrap;
-    }}
-    .contact-quick-txt {{ font-size: 13px; color: var(--text); font-weight: 600; }}
-    .contact-quick-txt span {{ display: block; font-size: 11.5px; color: var(--dim); font-weight: 400; margin-top: 2px; }}
-    .form-grid {{
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 11px;
-    }}
-    label {{
-      display: block;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--muted);
-      margin-bottom: 4px;
-    }}
-    input.field, select.field, textarea.field {{
-      width: 100%;
-      background: #0b1120;
-      border: 1px solid var(--border-strong);
-      border-radius: 12px;
-      color: #fff;
-      padding: 11px 12px;
-      font-size: 14px;
-      font-family: inherit;
-      outline: none;
-    }}
-    textarea.field {{ resize: vertical; min-height: 92px; }}
-    input.field:focus, select.field:focus, textarea.field:focus {{
-      border-color: var(--cyan);
-      box-shadow: 0 0 0 3px rgba(56,189,248,0.14);
-    }}
-    .hp {{
-      position: absolute;
-      left: -9999px;
-      width: 1px;
-      height: 1px;
-      opacity: 0;
-      pointer-events: none;
-    }}
-    .toast {{
-      margin-top: 10px;
-      padding: 10px 12px;
-      border-radius: 11px;
-      font-size: 13px;
-      display: none;
-    }}
-    .toast.ok {{ display: block; background: rgba(52,211,153,0.12); border: 1px solid rgba(52,211,153,0.35); color: #6ee7b7; }}
-    .toast.err {{ display: block; background: rgba(244,63,94,0.12); border: 1px solid rgba(244,63,94,0.35); color: #fda4af; }}
     footer {{
       text-align: center;
       font-size: 12px;
       color: var(--dim);
-      margin-top: 24px;
+      margin-top: 22px;
       line-height: 1.6;
     }}
     footer a {{ color: var(--cyan); text-decoration: none; }}
     @media (min-width: 520px) {{
       .thumb {{ flex: 0 0 90px; width: 90px; height: 90px; }}
-      .form-two {{ display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }}
     }}
   </style>
 </head>
@@ -572,7 +514,7 @@ def render_bio_hub_html(cfg: Config, resources: list[dict[str, Any]]) -> str:
   <div class="wrap">
     <header class="hero">
       <div class="hero-top">
-        <div class="monogram" aria-hidden="true">DN</div>
+        <img class="avatar" src="/static/avatar.jpg" alt="{html.escape(handle_clean)}">
         <div class="hero-info">
           <div class="hero-name-row">
             <h1 class="hero-name">{html.escape(display_name)}</h1>
@@ -582,8 +524,7 @@ def render_bio_hub_html(cfg: Config, resources: list[dict[str, Any]]) -> str:
         </div>
       </div>
       <div class="hero-actions">
-        <a class="btn btn-primary" href="{html.escape(ig_url)}" target="_blank" rel="noopener" style="white-space:nowrap">DM Instagram ↗</a>
-        <a class="btn btn-ghost" href="#kontak" style="white-space:nowrap">Kontak Person</a>
+        <a class="btn btn-primary" href="{html.escape(ig_url)}" target="_blank" rel="noopener">DM Instagram {html.escape(handle_clean)} ↗</a>
       </div>
     </header>
 
@@ -613,48 +554,13 @@ def render_bio_hub_html(cfg: Config, resources: list[dict[str, Any]]) -> str:
     <main id="list" class="list"></main>
 
     <section id="kontak" class="contact">
-      <h2>Contact Person &amp; Kolaborasi</h2>
-      <p class="contact-sub">Butuh bantuan bikin website/app, AI automation, endorse, atau tanya seputar konten? Hubungi langsung lewat DM IG atau kirim pesan singkat di bawah — langsung masuk ke notifikasi pribadi saya.</p>
-      <div class="contact-quick">
-        <div class="contact-quick-txt">
-          Instagram {html.escape(handle_clean)}
-          <span>Balasan tercepat untuk diskusi santai &amp; DM</span>
-        </div>
-        <a class="btn btn-ghost btn-sm" href="{html.escape(ig_url)}" target="_blank" rel="noopener">Buka IG ↗</a>
-      </div>
-
-      <form id="contactForm" class="form-grid" novalidate>
-        <input type="text" name="company_site" class="hp" tabindex="-1" autocomplete="off">
-        <div class="form-two">
-          <div>
-            <label for="cName">Nama</label>
-            <input id="cName" name="name" class="field" required maxlength="80" placeholder="Nama kamu">
-          </div>
-          <div>
-            <label for="cContact">Kontak Balasan (IG / WA / Email)</label>
-            <input id="cContact" name="contact_info" class="field" required maxlength="120" placeholder="@akunig atau email">
-          </div>
-        </div>
-        <div>
-          <label for="cCat">Keperluan</label>
-          <select id="cCat" name="category" class="field">
-            <option value="Jasa Web / App / AI Automation">Jasa Web / App / AI Automation</option>
-            <option value="Endorse / Kolaborasi Konten">Endorse / Kolaborasi Konten</option>
-            <option value="Konsultasi / Lainnya">Konsultasi / Lainnya</option>
-          </select>
-        </div>
-        <div>
-          <label for="cMsg">Pesan Singkat</label>
-          <textarea id="cMsg" name="message" class="field" required maxlength="1200" placeholder="Ceritakan singkat kebutuhan atau topik yang ingin didiskusikan..."></textarea>
-        </div>
-        <button id="submitBtn" class="btn btn-primary" type="submit">Kirim Pesan</button>
-        <div id="toast" class="toast" role="status"></div>
-      </form>
+      <h2>Butuh sesuatu atau mau kolaborasi?</h2>
+      <p class="contact-sub">Untuk jasa web/app, AI automation, endorse, atau tanya seputar konten, langsung DM saja ke Instagram <strong>{html.escape(handle_clean)}</strong>.</p>
+      <a class="btn btn-primary" href="{html.escape(ig_url)}" target="_blank" rel="noopener">DM {html.escape(handle_clean)} ↗</a>
     </section>
 
     <footer>
-      Semua sumber disinkronkan otomatis dari video Reels <a href="{html.escape(ig_url)}" target="_blank" rel="noopener">{html.escape(handle_clean)}</a>.<br>
-      Privasi aman · data kontak hanya dipakai untuk membalas pesan kamu.
+      Semua sumber disinkronkan otomatis dari video Reels <a href="{html.escape(ig_url)}" target="_blank" rel="noopener">{html.escape(handle_clean)}</a>.
     </footer>
   </div>
 
@@ -780,49 +686,6 @@ def render_bio_hub_html(cfg: Config, resources: list[dict[str, Any]]) -> str:
       syncChips();
     }}
     render();
-
-    // Contact form submit
-    const form = document.getElementById("contactForm");
-    const submitBtn = document.getElementById("submitBtn");
-    const toast = document.getElementById("toast");
-
-    form.addEventListener("submit", async (e) => {{
-      e.preventDefault();
-      toast.className = "toast";
-      toast.textContent = "";
-      const payload = {{
-        name: form.name.value.trim(),
-        contact_info: form.contact_info.value.trim(),
-        category: form.category.value,
-        message: form.message.value.trim(),
-        company_site: form.company_site.value,
-      }};
-      if (payload.name.length < 2 || payload.contact_info.length < 3 || payload.message.length < 5) {{
-        toast.className = "toast err";
-        toast.textContent = "Mohon lengkapi nama, kontak balasan, dan pesan singkat ya.";
-        return;
-      }}
-      submitBtn.disabled = true;
-      submitBtn.textContent = "Mengirim...";
-      try {{
-        const res = await fetch("/api/contact", {{
-          method: "POST",
-          headers: {{ "Content-Type": "application/json" }},
-          body: JSON.stringify(payload),
-        }});
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Gagal mengirim pesan.");
-        toast.className = "toast ok";
-        toast.textContent = data.message || "Pesan berhasil dikirim!";
-        form.reset();
-      }} catch (err) {{
-        toast.className = "toast err";
-        toast.textContent = err.message || "Terjadi kesalahan, coba lagi atau DM lewat Instagram.";
-      }} finally {{
-        submitBtn.disabled = false;
-        submitBtn.textContent = "Kirim Pesan";
-      }}
-    }});
   </script>
 </body>
 </html>"""

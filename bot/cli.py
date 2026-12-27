@@ -49,7 +49,10 @@ def main() -> None:
     sub.add_parser("ig-refresh-token", help="Extend Meta Graph API long-lived token (60 days) and save to .env")
 
     # Autonomous 90-day growth cron subcommands
-    sub.add_parser("cron-nightly", help="01:00 WIB deep research + render + QA + schedule")
+    p_cn = sub.add_parser("cron-nightly", help="01:00 WIB deep research + render + QA + schedule")
+    p_cn.add_argument("--count", type=int, default=0, help="Override daily video count (1-6)")
+    p_cn.add_argument("--today-window", action="store_true", help="Space rendered videos within today until 23:30 WIB")
+    p_cn.add_argument("--report-now", action="store_true", help="Immediately send morning briefing Telegram report when done")
     sub.add_parser("cron-morning", help="06:00 WIB Telegram briefing with online video links")
     sub.add_parser("cron-hourly", help="Hourly (:15) auto-publish + Auto-DM poll + metrics snapshot")
     sub.add_parser("publish-due", help="Publish any due AI-scheduled Reels (lightweight, runs every 10 min)")
@@ -104,7 +107,8 @@ def main() -> None:
         drv = GraphApiDriver(cfg, db)
         print(json.dumps(drv.refresh_long_lived_token(), ensure_ascii=False, indent=2))
     elif args.cmd == "cron-nightly":
-        print(json.dumps(run_cron_nightly(cfg, db), ensure_ascii=False, indent=2))
+        ov = args.count if args.count and args.count > 0 else None
+        print(json.dumps(run_cron_nightly(cfg, db, override_count=ov, today_window=args.today_window, report_now=args.report_now), ensure_ascii=False, indent=2))
     elif args.cmd == "cron-morning":
         print(json.dumps(run_cron_morning(cfg, db), ensure_ascii=False, indent=2))
     elif args.cmd == "cron-hourly":

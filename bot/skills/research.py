@@ -286,10 +286,18 @@ def run_deep_daily_research(cfg: Config, db: StudioDB | None = None, target_coun
         rss_news.extend(fetch_rss_feed(src_name, feed_url, limit=4))
 
     recent_topics = db.list_recent_topics(21) if db else []
-    lessons = [l["lesson_text"] for l in (db.list_growth_lessons(8) if db else [])]
+    lessons = [l["lesson_text"] for l in (db.list_growth_lessons(10) if db else [])]
     insights = db.get_latest_insights() if db else None
     insights_summary = insights.get("summary") if insights else None
     hourly_eng = _extract_hourly_engagement(insights_summary, cfg.timezone)
+
+    growth_memory: dict[str, Any] = {}
+    mem_file = cfg.data_dir / "growth_memory.json"
+    if mem_file.exists():
+        try:
+            growth_memory = json.loads(mem_file.read_text(encoding="utf-8"))
+        except Exception:
+            growth_memory = {}
 
     source_summary = {
         "github_daily": len(trending_daily),
@@ -309,6 +317,11 @@ def run_deep_daily_research(cfg: Config, db: StudioDB | None = None, target_coun
         "brand_niche": cfg.brand_niche,
         "historical_post_hour_engagement_wib": hourly_eng,
         "avoid_duplicate_topics_last_21_days": recent_topics[:20],
+        "growth_memory": {
+            "days_active": growth_memory.get("days_active"),
+            "style_engagement_avg": growth_memory.get("style_engagement_avg"),
+            "category_engagement_avg": growth_memory.get("category_engagement_avg"),
+        },
         "growth_lessons_from_eval": lessons,
         "latest_ig_insights": insights_summary,
         "github_trending_daily": trending_daily,

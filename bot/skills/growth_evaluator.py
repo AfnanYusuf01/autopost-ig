@@ -243,6 +243,7 @@ def _render_and_schedule_pitch(
     slot_idx: int,
     lessons: list[str],
     forced_style: str,
+    extra_tag: str = "",
 ) -> dict[str, Any]:
     dj = generate_director_job(
         cfg,
@@ -261,6 +262,7 @@ def _render_and_schedule_pitch(
     )
     dj["postTimeReason"] = time_reason
     full_caption = _build_full_caption(dj)
+    tag_prefix = f"{extra_tag} " if extra_tag else ""
     job_id = db.create_job(
         topic=dj["topic"],
         style=dj["style"],
@@ -268,7 +270,7 @@ def _render_and_schedule_pitch(
         caption=full_caption,
         status="rendering",
         category=pitch.get("category", "viral_repo"),
-        notes=f"AI slot={slot_idx} | {time_reason}",
+        notes=f"{tag_prefix}AI slot={slot_idx} | {time_reason}",
     )
 
     out_name = f"daily_{today_str.replace('-', '')}_s{slot_idx}_{job_id}.mp4"
@@ -286,7 +288,7 @@ def _render_and_schedule_pitch(
         reply_comment="Cek DM ya, info & link lengkapnya sudah aku kirim! 📩",
     )
     status = "ready_scheduled" if cfg.auto_publish_mode == "auto" else "rendered"
-    note = f"Alasan jam: {time_reason} | QA ok={res.get('qa_ok')} | {res.get('duration_s')}s | {res.get('size_mb')}MB | vol={res.get('mean_volume_db')}dB"
+    note = f"{tag_prefix}Alasan jam: {time_reason} | QA ok={res.get('qa_ok')} | {res.get('duration_s')}s | {res.get('size_mb')}MB | vol={res.get('mean_volume_db')}dB"
     db.update_job(
         job_id,
         status=status,
@@ -328,12 +330,16 @@ def publish_due_scheduled_jobs(cfg: Config, db: StudioDB) -> dict[str, Any]:
     if not due_jobs:
         return {"published": [], "skipped_gap": 0, "errors": []}
 
+    job = due_jobs[0]
     last_pub_ts = db.get_last_published_timestamp()
-    min_gap_sec = max(60, cfg.min_publish_gap_minutes) * 60.0
+    is_sprint = "[TODAY_SPRINT]" in str(job.get("notes") or "")
+    # Sprint videos today use a relaxed 45-min floor so all 5 finish before midnight WIB;
+    # regular daily runs always keep the full MIN_PUBLISH_GAP_MINUTES (180 min) anti-spam gap.
+    gap_minutes = 45 if is_sprint else max(60, cfg.min_publish_gap_minutes)
+    min_gap_sec = gap_minutes * 60.0
     if last_pub_ts and (time.time() - last_pub_ts) < min_gap_sec:
         return {"published": [], "skipped_gap": len(due_jobs), "errors": []}
 
-    job = due_jobs[0]
     mp4 = Path(job.get("mp4_path") or "")
     cpath = Path(job["cover_path"]) if job.get("cover_path") else None
     if not mp4.exists():
@@ -376,23 +382,48 @@ def publish_due_scheduled_jobs(cfg: Config, db: StudioDB) -> dict[str, Any]:
         return {"published": [], "skipped_gap": 0, "errors": [f"publish job {job['id']}: {err_txt}"]}
 
 
-def run_cron_nightly(cfg: Config, db: StudioDB) -> dict[str, Any]:
+def run_cron_nightly(
+    cfg: Config,
+    db: StudioDB,
+    override_count: int | None = None,
+    today_window: bool = False,
+    report_now: bool = False,
+) -> dict[str, Any]:
     """01:00 WIB: Diverse 6-pitch research + AI-decided posting times -> render MP4 + JPEG cover -> QA -> schedule."""
     started = time.time()
     today_str = _now_wib(cfg).strftime("%Y-%m-%d")
-    lessons = [l["lesson_text"] for l in db.list_growth_lessons(6)]
+    lessons = [l["lesson_text"] for l in db.list_growth_lessons(8)]
+
+    # Inject quantitative performance memory so copywriter also learns every day
+    mem_file = cfg.data_dir / "growth_memory.json"
+    if mem_file.exists():
+        try:
+            gm = json.loads(mem_file.read_text(encoding="utf-8"))
+            if gm.get("style_engagement_avg"):
+                lessons.append(f"Rata-rata engagement per gaya visual: {gm['style_engagement_avg']}")
+            if gm.get("category_engagement_avg"):
+                lessons.append(f"Rata-rata engagement per kategori: {gm['category_engagement_avg']}")
+        except Exception:
+            pass
 
     try:
-        slate = run_deep_daily_research(cfg, db, target_count=max(6, cfg.daily_max_posts))
+        target_fetch = max(6, cfg.daily_max_posts, override_count or 0)
+        slate = run_deep_daily_research(cfg, db, target_count=target_fetch)
         all_pitches = list(slate.get("pitches") or [])
         if not all_pitches and slate.get("mandatory_repo_pitch"):
             all_pitches = [slate["mandatory_repo_pitch"]]
             if slate.get("breaking_tech_pitch"):
                 all_pitches.append(slate["breaking_tech_pitch"])
 
-        target_n, ramp_note = compute_daily_target(cfg, db, all_pitches)
+        if override_count and override_count > 0:
+            target_n = min(6, max(1, int(override_count)))
+            ramp_note = f"Special run ({target_n} video hari ini)"
+        else:
+            target_n, ramp_note = compute_daily_target(cfg, db, all_pitches)
+
         selected_raw = all_pitches[:target_n]
         scheduled = _resolve_ai_schedule(selected_raw, today_str, cfg)
+        extra_tag = "[TODAY_SPRINT]" if today_window else ""
 
         created_jobs: list[dict[str, Any]] = []
         errors: list[str] = []
@@ -403,10 +434,38 @@ def run_cron_nightly(cfg: Config, db: StudioDB) -> dict[str, Any]:
             forced_style = STYLE_ROTATION[(start_rot + idx - 1) % len(STYLE_ROTATION)]
             try:
                 created_jobs.append(
-                    _render_and_schedule_pitch(cfg, db, pitch, slot_ts, time_reason, today_str, idx, lessons, forced_style)
+                    _render_and_schedule_pitch(
+                        cfg, db, pitch, slot_ts, time_reason, today_str, idx, lessons, forced_style, extra_tag=extra_tag
+                    )
                 )
             except Exception as exc:
                 errors.append(f"slot {idx} ({pitch.get('title', '')}): {str(exc)[:220]}")
+
+        # For same-day sprints, re-space all rendered jobs evenly between now+5m and 23:30 WIB tonight
+        if today_window and created_jobs and cfg.auto_publish_mode == "auto":
+            start_ts = time.time() + 300.0
+            end_cap_ts = _parse_slot_ts(today_str, "23:30", cfg.timezone)
+            n = len(created_jobs)
+            if n == 1:
+                slot_list = [start_ts]
+            else:
+                remaining = max(0.0, end_cap_ts - start_ts)
+                step = min(3600.0, remaining / max(1, n - 1)) if remaining > 0 else 1200.0
+                step = max(20.0 * 60.0, step)
+                slot_list = [start_ts + i * step for i in range(n)]
+            sprint_reason = "Sprint khusus hari ini (tayang sebelum tengah malam)"
+            for cj, new_ts in zip(created_jobs, slot_list):
+                jrow = db.get_job(cj["job_id"])
+                if jrow:
+                    dj_upd = jrow["director"]
+                    dj_upd["postTimeReason"] = sprint_reason
+                    db.update_job(
+                        cj["job_id"],
+                        scheduled_at=new_ts,
+                        director=dj_upd,
+                    )
+                cj["scheduled_at"] = new_ts
+                cj["time_reason"] = sprint_reason
 
         status = "ok" if created_jobs and not errors else ("partial" if created_jobs else "error")
         summary = f"Rendered {len(created_jobs)}/{len(scheduled)} Reel(s) [{ramp_note}]" + (f" | {len(errors)} err" if errors else "")
@@ -418,10 +477,13 @@ def run_cron_nightly(cfg: Config, db: StudioDB) -> dict[str, Any]:
             "jobs": created_jobs,
             "errors": errors,
             "strategy": slate.get("strategy_note"),
+            "today_window": today_window,
         }
         db.record_cron_run("cron-nightly", status, summary, detail, started, time.time())
         if not created_jobs:
             send_telegram_push(cfg, f"⚠️ <b>Nightly Cron Gagal ({escape_html(today_str)})</b>\n{escape_html('; '.join(errors))}")
+        elif report_now:
+            run_cron_morning(cfg, db)
         return {"status": status, "summary": summary, **detail}
     except Exception as exc:
         err = str(exc)[:300]
@@ -638,6 +700,7 @@ def run_cron_evening(cfg: Config, db: StudioDB) -> dict[str, Any]:
     )
 
     quota_info = drv.get_publishing_limit() if isinstance(drv, GraphApiDriver) else {}
+    previous_lessons = [l["lesson_text"] for l in db.list_growth_lessons(6)]
 
     eval_context = {
         "date": today_str,
@@ -650,6 +713,7 @@ def run_cron_evening(cfg: Config, db: StudioDB) -> dict[str, Any]:
         "dms_sent_today": dms_today,
         "api_quota": quota_info,
         "insights_api_available": insights_ok,
+        "previous_lessons": previous_lessons,
         "recent_posts": [
             {
                 "id": p.get("id"),
@@ -670,7 +734,7 @@ def run_cron_evening(cfg: Config, db: StudioDB) -> dict[str, Any]:
     lessons_new: list[str] = []
     try:
         prompt = f"""Kamu adalah Instagram Growth Strategist untuk target akun {cfg.brand_handle} berkembang besar & viral dalam 90 hari.
-Berdasarkan data nyata hari ini ({today_str}), buat evaluasi singkat & 2 aturan aksi konkret untuk produksi video jam 01:00 WIB nanti malam.
+Berdasarkan data nyata hari ini ({today_str}) dan `previous_lessons`, buat evaluasi tajam & 2 aturan aksi BARU yang lebih spesifik (JANGAN mengulang persis `previous_lessons`!) untuk produksi video jam 01:00 WIB nanti malam.
 
 DATA:
 {json.dumps(eval_context, ensure_ascii=False, indent=2)}
@@ -679,8 +743,8 @@ Kembalikan HANYA JSON object valid:
 {{
   "summary": "2-3 kalimat evaluasi tajam Bahasa Indonesia (jujur sesuai data)",
   "lessons": [
-    "aturan aksi konkret 1 untuk riset/hook/cover besok",
-    "aturan aksi konkret 2 untuk gaya visual/CTA/jam posting besok"
+    "aturan aksi konkret 1 yang lebih tajam dari evaluasi sebelumnya (riset/hook/cover)",
+    "aturan aksi konkret 2 yang lebih tajam dari evaluasi sebelumnya (gaya visual/CTA/jam posting)"
   ]
 }}"""
         parsed = parse_json_loose(call_agy_text(cfg, prompt, timeout=90))

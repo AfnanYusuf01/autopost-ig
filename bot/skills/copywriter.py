@@ -22,6 +22,13 @@ VALID_CARDS = (
     "outro_cta",
 )
 VALID_PIPS = ("hook-square", "pip-right", "pip-left", "none", "outro-full")
+VALID_EMOTIONS = ("shock", "suspense", "hype", "deadpan", "urgent", "warm")
+VALID_TRANSITIONS = ("slam_zoom", "whip_left", "whip_right", "glitch_cut", "flip_up", "zoom_through")
+VALID_LAYOUTS = ("classic", "spotlight_impact", "split_screen", "alert_banner", "kinetic_quote")
+
+_ARC_EMOTIONS = ("shock", "suspense", "hype", "deadpan", "urgent", "hype", "warm")
+_ARC_TRANSITIONS = ("slam_zoom", "glitch_cut", "whip_left", "flip_up", "whip_right", "slam_zoom", "zoom_through")
+_ARC_LAYOUTS = ("spotlight_impact", "alert_banner", "classic", "kinetic_quote", "classic", "split_screen", "classic")
 
 CATEGORY_LABELS = {
     "viral_repo": "VIRAL GITHUB",
@@ -76,6 +83,22 @@ def _sanitize_director_job(
         if not narration:
             continue
         is_outro = card_type == "outro_cta"
+        arc_i = len(scenes_out)
+        em = str(sc.get("emotion", "")).lower().strip()
+        if em not in VALID_EMOTIONS:
+            em = "warm" if is_outro else _ARC_EMOTIONS[arc_i % len(_ARC_EMOTIONS)]
+        tr = str(sc.get("transition", "")).lower().strip()
+        if tr not in VALID_TRANSITIONS:
+            tr = "zoom_through" if is_outro else _ARC_TRANSITIONS[arc_i % len(_ARC_TRANSITIONS)]
+        ly = str(sc.get("layout", "")).lower().strip()
+        if ly not in VALID_LAYOUTS or is_outro:
+            ly = "classic" if is_outro else _ARC_LAYOUTS[arc_i % len(_ARC_LAYOUTS)]
+        if scenes_out and not is_outro:
+            if em == scenes_out[-1]["emotion"]:
+                em = next(x for x in VALID_EMOTIONS if x != em and x != "warm")
+            if ly == scenes_out[-1]["layout"]:
+                ly = next(x for x in ("spotlight_impact", "split_screen", "alert_banner", "kinetic_quote", "classic") if x != ly)
+
         scenes_out.append(
             {
                 "id": f"s{len(scenes_out) + 1}",
@@ -90,6 +113,9 @@ def _sanitize_director_job(
                 "highlights": [str(h) for h in (sc.get("highlights") or []) if str(h).strip()][:6],
                 "cardType": card_type,
                 "cardData": sc.get("cardData") if isinstance(sc.get("cardData"), dict) else {},
+                "emotion": em,
+                "transition": tr,
+                "layout": ly,
             }
         )
 
@@ -119,6 +145,9 @@ def _sanitize_director_job(
                         "dmSentText": "Link lengkap terkirim ke DM ✓",
                         "followLabel": f"+ Ikuti {cfg.brand_handle}",
                     },
+                    "emotion": "warm",
+                    "transition": "zoom_through",
+                    "layout": "classic",
                 }
             )
         else:
@@ -128,6 +157,9 @@ def _sanitize_director_job(
             last["serifLead"] = None
             last["headline"] = None
             last["subPill"] = None
+            last["emotion"] = "warm"
+            last["transition"] = "zoom_through"
+            last["layout"] = "classic"
 
     dm_reply = str(raw.get("dmReplyText", f"Halo! Ini link & info yang kamu minta ya: {source_url or ''}")).strip()
     if source_url:
@@ -211,6 +243,14 @@ PROSES INTERNAL SEBELUM MENULIS:
 1. Buat 3 kandidat hook 0-3 detik (pattern interrupt / angka spesifik / curiosity gap).
 2. Pilih 1 hook TERKUAT untuk adegan `s1`.
 3. Buat teks thumbnail cover (`coverKicker`, `coverHeadline` 2–4 kata KAPITAL super tajam untuk grid 1:1, `coverBadge` 1–2 kata/angka pendek seperti "173K ★", "CVE KRITIS", "GRATIS").
+
+ATURAN ROLLERCOASTER EMOSI & VISUAL (WAJIB!):
+- Setiap adegan WAJIB memiliki `emotion`, `transition`, dan `layout` yang BERVARIASI (JANGAN pernah mengulang `emotion` atau `layout` yang sama di 2 adegan berurutan!):
+  - `emotion`: `"shock"` (cepat + tinggi + Vine Boom), `"suspense"` (lambat + dalam + musik merendah), `"hype"` (semangat + tinggi), `"deadpan"` (datar kering + record scratch + rimshot), `"urgent"` (cepat + breaking alert), `"warm"` (hangat untuk outro).
+  - `transition`: `"slam_zoom"` (zoom keras + getar kamera + flash), `"glitch_cut"` (glitch RGB + scanline), `"whip_left"`, `"whip_right"`, `"flip_up"` (tilt 3D), `"zoom_through"`.
+  - `layout`: `"spotlight_impact"` (layar penuh angka/headline raksasa + bracket dramatis), `"split_screen"` (layar terbelah atas-vs-bawah kontras tinggi!), `"alert_banner"` (ticker berita darurat atas-bawah), `"kinetic_quote"` (avatar besar di tengah + kartu kutipan/punchline), `"classic"` (kartu utama + avatar sudut).
+- Pola rollercoaster ideal 7 adegan:
+  s1 (shock + spotlight_impact + slam_zoom) -> s2 (suspense + alert_banner + glitch_cut) -> s3 (hype + classic + whip_left) -> s4 (deadpan + kinetic_quote + flip_up) -> s5 (urgent + classic + whip_right) -> s6 (hype + split_screen + slam_zoom) -> s7 (warm + classic/outro_cta + zoom_through).
 
 ATURAN STRUKTUR:
 - Adegan 1: hook terkuat 0-3 detik, pip="hook-square", cardType="vs_compare" atau "big_metric", serifLead italic + headline kapital maks 3 kata.

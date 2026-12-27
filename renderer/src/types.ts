@@ -18,6 +18,10 @@ export interface WordTiming {
   highlight: boolean;
 }
 
+export type EmotionId = 'shock' | 'suspense' | 'hype' | 'deadpan' | 'urgent' | 'warm';
+export type TransitionId = 'slam_zoom' | 'whip_left' | 'whip_right' | 'glitch_cut' | 'flip_up' | 'zoom_through';
+export type LayoutId = 'classic' | 'spotlight_impact' | 'split_screen' | 'alert_banner' | 'kinetic_quote';
+
 export interface SceneSpec {
   id: string;
   mode: 'light' | 'dark';
@@ -30,6 +34,9 @@ export interface SceneSpec {
   endFrame: number;
   cardType: CardType;
   cardData: Record<string, any>;
+  emotion?: EmotionId;
+  transition?: TransitionId;
+  layout?: LayoutId;
 }
 
 export interface CoverSpec {

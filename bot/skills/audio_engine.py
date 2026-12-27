@@ -81,78 +81,134 @@ def _to_mono_44k(src: Path, dst: Path) -> np.ndarray:
     return pcm
 
 
-def _prosody_for_scene(scene: dict[str, Any], idx: int, total: int) -> tuple[str, str]:
-    """Tune rate & pitch naturally by scene archetype for lively non-monotonous Indonesian delivery."""
-    ctype = scene.get("cardType", "")
-    if idx == 0:
-        return ("+8%", "+3Hz")  # Energetic hook
-    if ctype == "click_steps":
-        return ("+7%", "+2Hz")  # Crisp playful tutorial
-    if ctype == "big_metric":
-        return ("+4%", "+2Hz")  # Impactful reveal
-    if idx == total - 1 or ctype == "outro_cta":
-        return ("+6%", "+2Hz")  # Warm inviting CTA
-    return ("+7%", "+1Hz" if idx % 2 == 0 else "+0Hz")
+EMOTION_PROSODY: dict[str, tuple[int, int]] = {
+    # (base_rate_pct, base_pitch_hz) — real audible contrast across emotional arc!
+    "shock": (18, 7),
+    "suspense": (-10, -6),
+    "hype": (14, 6),
+    "deadpan": (-5, -4),
+    "urgent": (19, 4),
+    "warm": (4, 1),
+}
+
+DEFAULT_EMOTION_ARC = ("shock", "suspense", "hype", "deadpan", "urgent", "hype", "warm")
+DEFAULT_TRANSITION_ARC = ("slam_zoom", "glitch_cut", "whip_left", "flip_up", "whip_right", "slam_zoom", "zoom_through")
+DEFAULT_LAYOUT_ARC = ("spotlight_impact", "alert_banner", "classic", "kinetic_quote", "classic", "split_screen", "classic")
+
+
+def _split_clauses(text: str) -> list[str]:
+    """Split multi-sentence narration into clauses when >= 2 substantial sentences exist."""
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", text.strip()) if p.strip()]
+    if len(parts) <= 1:
+        return [text.strip()]
+    # Merge tiny (<3 words) fragments into neighbors so TTS rhythm never sounds choppy
+    merged: list[str] = []
+    for p in parts:
+        if merged and (len(p.split()) < 3 or len(merged[-1].split()) < 3):
+            merged[-1] = f"{merged[-1]} {p}"
+        else:
+            merged.append(p)
+    return merged
+
+
+def _prosody_for_emotion(emotion: str, clause_text: str, is_first_clause: bool) -> tuple[str, str]:
+    base_r, base_p = EMOTION_PROSODY.get(emotion, (6, 1))
+    r, p = base_r, base_p
+    ct = clause_text.strip()
+    if ct.endswith("?"):
+        p += 3
+        r -= 2
+    elif ct.endswith("!"):
+        p += 3
+        r += 5
+    elif is_first_clause and emotion in ("hype", "urgent"):
+        r -= 3
+    r = max(-18, min(28, r))
+    p = max(-10, min(12, p))
+    return (f"{r:+d}%", f"{p:+d}Hz")
 
 
 async def _edge_tts_synth(scenes: list[dict[str, Any]], voice_name: str, tmp_dir: Path) -> tuple[np.ndarray, list[dict[str, Any]]]:
     import edge_tts
 
-    lead_s = 0.20
+    lead_s = 0.22
     cur_s = lead_s
     chunks = [np.zeros(int(lead_s * SR), dtype=np.float32)]
     word_infos: list[dict[str, Any]] = []
 
     for idx, sc in enumerate(scenes):
-        rate, pitch = _prosody_for_scene(sc, idx, len(scenes))
-        mp3_p = tmp_dir / f"edge_{sc['id']}.mp3"
-        wav_p = tmp_dir / f"edge_{sc['id']}.wav"
+        emotion = str(sc.get("emotion") or DEFAULT_EMOTION_ARC[idx % len(DEFAULT_EMOTION_ARC)])
+        clauses = _split_clauses(sc["narration"])
 
-        bnds: list[dict[str, Any]] = []
-        last_err: Exception | None = None
-        for attempt in range(4):
-            use_pitch = attempt < 2
-            try:
-                kwargs: dict[str, Any] = {"rate": rate, "boundary": "WordBoundary"}
-                if use_pitch:
-                    kwargs["pitch"] = pitch
-                comm = edge_tts.Communicate(sc["narration"], voice_name, **kwargs)
-                bnds = []
-                buf = bytearray()
+        for c_idx, clause in enumerate(clauses):
+            rate, pitch = _prosody_for_emotion(emotion, clause, c_idx == 0)
+            mp3_p = tmp_dir / f"edge_{sc['id']}_c{c_idx}.mp3"
+            wav_p = tmp_dir / f"edge_{sc['id']}_c{c_idx}.wav"
 
-                async def _stream_once() -> None:
-                    async for ch in comm.stream():
-                        if ch["type"] == "audio":
-                            buf.extend(ch["data"])
-                        elif ch["type"] == "WordBoundary":
-                            s = ch["offset"] / 10_000_000.0
-                            d = max(0.08, ch["duration"] / 10_000_000.0)
-                            bnds.append({"text": ch["text"], "startS": cur_s + s, "endS": cur_s + s + d})
+            bnds: list[dict[str, Any]] = []
+            last_err: Exception | None = None
+            for attempt in range(4):
+                use_pitch = attempt < 2
+                try:
+                    kwargs: dict[str, Any] = {"rate": rate, "boundary": "WordBoundary"}
+                    if use_pitch:
+                        kwargs["pitch"] = pitch
+                    comm = edge_tts.Communicate(clause, voice_name, **kwargs)
+                    bnds = []
+                    buf = bytearray()
 
-                await asyncio.wait_for(_stream_once(), timeout=25.0)
-                if len(buf) < 1500:
-                    raise RuntimeError("Empty edge-tts audio")
-                mp3_p.write_bytes(buf)
-                await asyncio.sleep(0.35)
-                break
-            except Exception as exc:
-                last_err = exc
-                await asyncio.sleep(1.2 * (attempt + 1))
-        else:
-            raise RuntimeError(f"edge-tts gagal pada {sc['id']}: {last_err}")
+                    async def _stream_once() -> None:
+                        async for ch in comm.stream():
+                            if ch["type"] == "audio":
+                                buf.extend(ch["data"])
+                            elif ch["type"] == "WordBoundary":
+                                s = ch["offset"] / 10_000_000.0
+                                d = max(0.08, ch["duration"] / 10_000_000.0)
+                                bnds.append({"text": ch["text"], "startS": cur_s + s, "endS": cur_s + s + d})
 
-        subprocess.run(["ffmpeg", "-y", "-i", str(mp3_p), "-ar", str(SR), "-ac", "1", "-c:a", "pcm_s16le", str(wav_p)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        with wave.open(str(wav_p), "rb") as wf:
-            pcm = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
-        nz = np.where(np.abs(pcm) > 0.008)[0]
-        if len(nz) > 0:
-            pcm = pcm[: min(len(pcm), int(nz[-1] + 0.09 * SR))]
-        chunks.append(pcm)
-        word_infos.extend(bnds)
-        gap_s = 0.22
-        chunks.append(np.zeros(int(gap_s * SR), dtype=np.float32))
-        cur_s += len(pcm) / SR + gap_s
+                    await asyncio.wait_for(_stream_once(), timeout=25.0)
+                    if len(buf) < 1500:
+                        raise RuntimeError("Empty edge-tts audio")
+                    mp3_p.write_bytes(buf)
+                    await asyncio.sleep(0.28)
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    await asyncio.sleep(1.1 * (attempt + 1))
+            else:
+                raise RuntimeError(f"edge-tts gagal pada {sc['id']} c{c_idx}: {last_err}")
 
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", str(mp3_p), "-ar", str(SR), "-ac", "1", "-c:a", "pcm_s16le", str(wav_p)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            with wave.open(str(wav_p), "rb") as wf:
+                pcm = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+            nz = np.where(np.abs(pcm) > 0.008)[0]
+            if len(nz) > 0:
+                pcm = pcm[max(0, int(nz[0] - 0.02 * SR)) : min(len(pcm), int(nz[-1] + 0.07 * SR))]
+            chunks.append(pcm)
+            word_infos.extend(bnds)
+
+            is_last_clause = c_idx == len(clauses) - 1
+            if not is_last_clause:
+                gap_s = 0.24 if emotion in ("suspense", "deadpan") else 0.11
+            else:
+                next_em = str(scenes[idx + 1].get("emotion") or "") if idx + 1 < len(scenes) else ""
+                if next_em in ("shock", "deadpan"):
+                    gap_s = 0.36  # Dramatic silent beat before boom/scratch!
+                elif next_em == "suspense":
+                    gap_s = 0.30
+                elif emotion == "urgent":
+                    gap_s = 0.10
+                else:
+                    gap_s = 0.20
+            chunks.append(np.zeros(int(gap_s * SR), dtype=np.float32))
+            cur_s += len(pcm) / SR + gap_s
+
+    chunks.append(np.zeros(int(0.45 * SR), dtype=np.float32))
     return np.concatenate(chunks), word_infos
 
 
@@ -353,6 +409,55 @@ def _synth_sfx(duration_s: float, events: list[dict[str, Any]]) -> np.ndarray:
             t = np.arange(L, dtype=np.float32) / SR
             ns = rng.standard_normal(L).astype(np.float32)
             add(ts, (np.diff(ns, prepend=0) * np.exp(-t * 200) * 0.55 + np.sin(2 * np.pi * 2100 * t) * np.exp(-t * 160) * 0.42), gain=0.88)
+        elif kind == "boom":
+            # Deep Vine-Boom / sub-bass shock impact drop
+            L = int(0.95 * SR)
+            t = np.arange(L, dtype=np.float32) / SR
+            f = 112.0 * np.exp(-t * 9.5) + 34.0
+            raw_sig = np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-t * 3.1)
+            punch = np.tanh(raw_sig * 2.4) * 0.85
+            add(ts, punch, gain=0.98)
+        elif kind == "riser":
+            # Upward tension riser building into a big reveal
+            L = int(1.05 * SR)
+            t = np.arange(L, dtype=np.float32) / SR
+            prog = t / 1.05
+            f = 180.0 + 960.0 * (prog ** 2.2)
+            ns = rng.standard_normal(L).astype(np.float32)
+            sw = np.sin(2 * np.pi * np.cumsum(f) / SR) * 0.22
+            noise = np.diff(ns, prepend=0.0) * 0.16
+            add(ts, (sw + noise) * (prog ** 1.8), gain=0.62)
+        elif kind == "scratch":
+            # Quick vinyl record-scratch interrupt
+            L = int(0.22 * SR)
+            t = np.arange(L, dtype=np.float32) / SR
+            f = 190.0 + 1080.0 * np.sin(np.pi * t / 0.22)
+            ns = rng.standard_normal(L).astype(np.float32)
+            sig = (np.sin(2 * np.pi * np.cumsum(f) / SR) * 0.44 + np.diff(ns, prepend=0.0) * 0.22) * np.sin(np.pi * t / 0.22)
+            add(ts, sig, gain=0.72)
+        elif kind == "alert":
+            # 2-tone urgent breaking-news ping
+            L = int(0.14 * SR)
+            t = np.arange(L, dtype=np.float32) / SR
+            p1 = np.sin(2 * np.pi * 880.0 * t) * np.exp(-t * 14.0) * 0.45
+            p2 = np.sin(2 * np.pi * 1174.66 * t) * np.exp(-t * 14.0) * 0.45
+            add(ts, p1, gain=0.62)
+            add(ts + 0.16, p2, gain=0.62)
+        elif kind == "rimshot":
+            L1 = int(0.08 * SR)
+            t1 = np.arange(L1, dtype=np.float32) / SR
+            snare = (np.sin(2 * np.pi * 190 * t1) * 0.45 + rng.standard_normal(L1).astype(np.float32) * 0.35) * np.exp(-t1 * 32)
+            add(ts, snare, gain=0.55)
+            add(ts + 0.12, snare * 0.85, gain=0.55)
+            L2 = int(0.32 * SR)
+            t2 = np.arange(L2, dtype=np.float32) / SR
+            cym = np.diff(rng.standard_normal(L2).astype(np.float32), prepend=0.0) * np.exp(-t2 * 10.0) * 0.28
+            add(ts + 0.24, cym, gain=0.55)
+        elif kind == "boing":
+            L = int(0.28 * SR)
+            t = np.arange(L, dtype=np.float32) / SR
+            f = 240.0 + 180.0 * np.sin(2 * np.pi * 16.0 * t) * np.exp(-t * 5.0) + 140.0 * t
+            add(ts, np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-t * 8.5) * 0.55, gain=0.52)
         elif kind == "chime":
             L = int(0.95 * SR)
             t = np.arange(L, dtype=np.float32) / SR
@@ -426,6 +531,11 @@ def build_audio_and_render_job(
             ef = min(next_first, (last_end + next_first) // 2 + 1)
         if ef <= sf:
             ef = sf + 30
+        emotion = str(sc.get("emotion") or DEFAULT_EMOTION_ARC[s_idx % len(DEFAULT_EMOTION_ARC)])
+        transition = str(sc.get("transition") or DEFAULT_TRANSITION_ARC[s_idx % len(DEFAULT_TRANSITION_ARC)])
+        layout = str(sc.get("layout") or ("classic" if sc["cardType"] == "outro_cta" else DEFAULT_LAYOUT_ARC[s_idx % len(DEFAULT_LAYOUT_ARC)]))
+        if sc["cardType"] == "outro_cta":
+            layout = "classic"
         scenes_out.append({
             "id": sc["id"],
             "mode": sc["mode"],
@@ -438,23 +548,76 @@ def build_audio_and_render_job(
             "endFrame": ef,
             "cardType": sc["cardType"],
             "cardData": sc.get("cardData", {}),
+            "emotion": emotion,
+            "transition": transition,
+            "layout": layout,
         })
 
     sfx_events = []
     for i, sc in enumerate(scenes_out):
+        em = sc["emotion"]
+        sf = sc["startFrame"]
+        ef = sc["endFrame"]
         if i > 0:
-            sfx_events.append({"frame": sc["startFrame"], "type": "whoosh"})
-        if sc["cardType"] in ("big_metric", "outro_cta"):
-            sfx_events.append({"frame": sc["startFrame"] + 16, "type": "chime"})
+            if em == "shock":
+                sfx_events.append({"frame": max(0, sf - 30), "type": "riser"})
+                sfx_events.append({"frame": sf, "type": "boom"})
+            elif em == "deadpan":
+                sfx_events.append({"frame": max(0, sf - 2), "type": "scratch"})
+            elif em in ("suspense", "urgent") or sc["layout"] == "alert_banner":
+                sfx_events.append({"frame": sf, "type": "whoosh"})
+                sfx_events.append({"frame": sf + 2, "type": "alert"})
+            else:
+                sfx_events.append({"frame": sf, "type": "whoosh"})
         else:
-            sfx_events.append({"frame": sc["startFrame"] + 8, "type": "pop"})
+            # Instant hook impact on frame 0 so viewers never scroll past!
+            sfx_events.append({"frame": 0, "type": "boom"})
+
+        if em == "deadpan" and ef - sf > 36:
+            sfx_events.append({"frame": max(sf + 12, ef - 22), "type": "rimshot"})
+        elif sc["cardType"] in ("big_metric", "outro_cta"):
+            sfx_events.append({"frame": sf + 14, "type": "chime"})
+        elif em == "hype":
+            sfx_events.append({"frame": sf + 8, "type": "boing"})
+        else:
+            sfx_events.append({"frame": sf + 8, "type": "pop"})
+
     for cf in click_frames:
         sfx_events.append({"frame": cf, "type": "click"})
 
     dur_s = total_frames / FPS
+    bgm_raw = _synth_bgm_for_style(director_job["style"], dur_s)
+    # Dynamic emotional BGM envelope: hard silence cut-outs on shock/deadpan + tension ducks on suspense!
+    bgm_env = np.ones(len(bgm_raw), dtype=np.float32)
+    for sc in scenes_out:
+        s0 = max(0, int((sc["startFrame"] / FPS) * SR))
+        s1 = min(len(bgm_raw), int((sc["endFrame"] / FPS) * SR))
+        if s1 <= s0:
+            continue
+        em = sc["emotion"]
+        if em == "shock":
+            cut_end = min(s1, s0 + int(0.42 * SR))
+            bgm_env[s0:cut_end] = 0.0
+            ramp_end = min(s1, cut_end + int(0.18 * SR))
+            if ramp_end > cut_end:
+                bgm_env[cut_end:ramp_end] = np.linspace(0.0, 1.15, ramp_end - cut_end)
+            bgm_env[ramp_end:s1] = 1.12
+        elif em == "deadpan":
+            cut_end = min(s1, s0 + int(0.45 * SR))
+            bgm_env[s0:cut_end] = 0.0
+            bgm_env[cut_end:s1] = 0.45
+        elif em == "suspense":
+            bgm_env[s0:s1] = 0.24
+        elif em in ("hype", "urgent"):
+            bgm_env[s0:s1] = 1.18
+        else:
+            bgm_env[s0:s1] = 0.92
+    bgm_raw[:, 0] *= bgm_env
+    bgm_raw[:, 1] *= bgm_env
+
     bgm_wav = tmp_dir / "bgm.wav"
     sfx_wav = tmp_dir / "sfx.wav"
-    _write_wav(bgm_wav, _synth_bgm_for_style(director_job["style"], dur_s), stereo=True)
+    _write_wav(bgm_wav, bgm_raw, stereo=True)
     _write_wav(sfx_wav, _synth_sfx(dur_s, sfx_events), stereo=True)
 
     filter_complex = (

@@ -1,0 +1,131 @@
+{
+  "topic": "AI Agent Kamu Buta Internet? CLI Gratis Ini Buka Semuanya",
+  "style": "neo_brutalist",
+  "brandHandle": "@dev.nan_",
+  "categoryLabel": "VIRAL GITHUB",
+  "coverKicker": "Kenapa AI kamu telat?",
+  "coverHeadline": "BUKA AKSES INTERNET",
+  "coverBadge": "JAWARA BARU",
+  "caption": "AI agent kamu masih buta info terbaru dari internet? Ada 1 tool CLI gratis yang bisa membuka akses ke berbagai platform sekaligus.\n\nKomen \"AKSES\" biar aku kirim link resminya ke DM kamu!",
+  "hashtags": [
+    "#aiagent",
+    "#github",
+    "#developerindonesia",
+    "#aitools",
+    "#devnan"
+  ],
+  "dmKeyword": "AKSES",
+  "dmReplyText": "Ini link repo yang tadi dibahas: https://github.com/trending\n\nFollow @dev.nan_ buat update AI dan dev tools harian!",
+  "sourceUrl": "https://github.com/trending",
+  "scenes": [
+    {
+      "id": "s1",
+      "mode": "dark",
+      "pip": "hook-square",
+      "eyebrow": null,
+      "serifLead": "Berhenti sebentar!",
+      "headline": "AI KAMU BUTA?",
+      "subPill": null,
+      "emotion": "shock",
+      "transition": "slam_zoom",
+      "layout": "spotlight_impact",
+      "narration": "Berhenti sebentar! Kenapa AI agent kamu masih gagal cari berita terbaru? Karena dia cuma menebak dari data lama!",
+      "voiceStyle": "shocked high-energy Indonesian male creator",
+      "highlights": ["gagal cari berita"],
+      "cardType": "big_metric",
+      "cardData": {
+        "value": "0%",
+        "caption": "Akses internet live tanpa CLI penghubung"
+      }
+    },
+    {
+      "id": "s2",
+      "mode": "dark",
+      "pip": "pip-right",
+      "eyebrow": null,
+      "serifLead": "Masalah besar",
+      "headline": "DATA LAMA BIKIN SALAH",
+      "subPill": null,
+      "emotion": "suspense",
+      "transition": "glitch_cut",
+      "layout": "alert_banner",
+      "narration": "Bayangkan kamu suruh AI riset tren hari ini... eh jawabannya malah berita tahun lalu. Bahaya banget kalau langsung diposting.",
+      "voiceStyle": "slow tense suspenseful Indonesian male creator",
+      "highlights": ["berita tahun lalu"],
+      "cardType": "list_checklist",
+      "cardData": {
+        "title": "Dampak Kalau AI Buta Web",
+        "items": [
+          { "icon": "⚠️", "label": "Fakta Kedaluwarsa", "sub": "Salah angka & tanggal", "badge": "Risiko" },
+          { "icon": "💸", "label": "Buang Waktu Edit", "sub": "Harus cek manual ulang", "badge": "Capek" },
+          { "icon": "📉", "label": "Konten Sepi", "sub": "Telat bahas tren viral", "badge": "Drop" }
+        ],
+        "ctaPill": "Jangan Sampai Telat!"
+      }
+    },
+    {
+      "id": "s3",
+      "mode": "dark",
+      "pip": "none",
+      "eyebrow": null,
+      "serifLead": "Beda jauh!",
+      "headline": "LAMA VS BARU",
+      "subPill": null,
+      "emotion": "hype",
+      "transition": "whip_left",
+      "layout": "split_screen",
+      "narration": "Sekarang lihat bedanya! Cara lama harus copy paste puluhan tab browser. Cara baru cukup satu perintah CLI langsung masuk ke AI!",
+      "voiceStyle": "excited hyped Indonesian male creator",
+      "highlights": ["satu perintah CLI"],
+      "cardType": "vs_compare",
+      "cardData": {
+        "left": { "icon": "😫", "title": "Copy Paste Manual", "badge": "30 Tab Browser" },
+        "right": { "icon": "⚡", "title": "CLI Langsung Live", "badge": "1 Perintah Beres" }
+      }
+    },
+    {
+      "id": "s4",
+      "mode": "dark",
+      "pip": "none",
+      "eyebrow": null,
+      "serifLead": "Fakta lucu",
+      "headline": "AI BUKAN DUKUN",
+      "subPill": null,
+      "emotion": "deadpan",
+      "transition": "flip_up",
+      "layout": "kinetic_quote",
+      "narration": "Serius. AI kamu bukan dukun yang bisa meramal tren. Kalau tidak dikasih akses data, ya dia ngarang bebas dengan sangat percaya diri.",
+      "voiceStyle": "dry deadpan humorous Indonesian male creator",
+      "highlights": ["ngarang bebas"],
+      "cardType": "code_or_quote",
+      "cardData": {
+        "title": "punchline",
+        "lines": [
+          "AI tanpa akses internet itu bukan dukun.",
+          "— Dia cuma ngarang dengan percaya diri"
+        ]
+      }
+    },
+    {
+      "id": "s5",
+      "mode": "dark",
+      "pip": "outro-full",
+      "eyebrow": null,
+      "serifLead": null,
+      "headline": null,
+      "subPill": null,
+      "emotion": "warm",
+      "transition": "zoom_through",
+      "layout": "classic",
+      "narration": "Mau link repo lengkapnya? Komen AKSES sekarang, nanti langsung aku kirim ke DM kamu. Jangan lupa ikuti dev nan ya!",
+      "voiceStyle": "warm smiling Indonesian male creator",
+      "highlights": ["Komen AKSES"],
+      "cardType": "outro_cta",
+      "cardData": {
+        "keyword": "AKSES",
+        "dmSentText": "Link lengkap terkirim ke DM ✓",
+        "followLabel": "+ Ikuti @dev.nan_"
+      }
+    }
+  ]
+}

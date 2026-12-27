@@ -115,6 +115,8 @@ class StudioDB:
             for col_name, col_def in (
                 ("category", "TEXT DEFAULT 'viral_repo'"),
                 ("preview_token", "TEXT DEFAULT ''"),
+                ("cover_path", "TEXT DEFAULT ''"),
+                ("cover_token", "TEXT DEFAULT ''"),
                 ("permalink", "TEXT DEFAULT ''"),
                 ("notes", "TEXT DEFAULT ''"),
             ):
@@ -176,11 +178,35 @@ class StudioDB:
         with self._conn() as c:
             rows = c.execute(
                 """
-                SELECT id, topic, style, status, category, mp4_path, preview_token, ig_media_id,
-                       permalink, scheduled_at, notes, created_at, updated_at
+                SELECT id, topic, style, status, category, mp4_path, preview_token,
+                       cover_path, cover_token, ig_media_id, permalink, scheduled_at, notes,
+                       created_at, updated_at
                 FROM jobs ORDER BY id DESC LIMIT ?
                 """,
                 (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_last_published_timestamp(self) -> float | None:
+        with self._conn() as c:
+            row = c.execute(
+                "SELECT MAX(updated_at) AS ts FROM jobs WHERE status = 'published'"
+            ).fetchone()
+            return float(row["ts"]) if (row and row["ts"]) else None
+
+    def get_oldest_published_timestamp(self) -> float | None:
+        with self._conn() as c:
+            row = c.execute(
+                "SELECT MIN(created_at) AS ts FROM jobs WHERE status = 'published'"
+            ).fetchone()
+            return float(row["ts"]) if (row and row["ts"]) else None
+
+    def list_old_published_jobs(self, days: int = 14) -> list[dict[str, Any]]:
+        cutoff = time.time() - (days * 86400.0)
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT id, mp4_path, cover_path FROM jobs WHERE status = 'published' AND updated_at < ? AND (mp4_path != '' OR cover_path != '')",
+                (cutoff,),
             ).fetchall()
             return [dict(r) for r in rows]
 

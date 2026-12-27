@@ -88,10 +88,13 @@ class Config:
 
     # Autonomous 90-day Growth Autopilot
     timezone: str = os.getenv("TZ", "Asia/Jakarta").strip() or "Asia/Jakarta"
-    daily_min_posts: int = int(os.getenv("DAILY_MIN_POSTS", "1") or "1")
-    daily_max_posts: int = int(os.getenv("DAILY_MAX_POSTS", "2") or "2")
+    daily_min_posts: int = int(os.getenv("DAILY_MIN_POSTS", "5") or "5")
+    daily_max_posts: int = int(os.getenv("DAILY_MAX_POSTS", "6") or "6")
+    auto_ramp_up: bool = _parse_bool(os.getenv("AUTO_RAMP_UP", "true"), True)
+    min_publish_gap_minutes: int = int(os.getenv("MIN_PUBLISH_GAP_MINUTES", "180") or "180")
+    media_retention_days: int = int(os.getenv("MEDIA_RETENTION_DAYS", "14") or "14")
     auto_publish_mode: str = os.getenv("AUTO_PUBLISH_MODE", "auto").strip().lower() or "auto"
-    publish_slots_wib: str = os.getenv("PUBLISH_SLOTS_WIB", "12:00,19:00").strip() or "12:00,19:00"
+    publish_slots_wib: str = os.getenv("PUBLISH_SLOTS_WIB", "07:00,10:00,13:00,16:00,19:00,22:00").strip() or "07:00,10:00,13:00,16:00,19:00,22:00"
     auto_dm_poll_enabled: bool = _parse_bool(os.getenv("AUTO_DM_POLL_ENABLED", "true"), True)
 
     # Web Dashboard auth token

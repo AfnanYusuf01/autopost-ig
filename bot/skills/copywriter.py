@@ -1,7 +1,8 @@
 """
 Skill 2: Copywriting & Creative Director Skill
 Turns a topic + verified facts into a validated `DirectorJob` JSON with viral Indonesian script,
-3-hook internal competition, smart visual style rotation, real source_url in Auto-DM, and clean TTS phrasing.
+3-hook internal competition, smart visual style rotation, high-CTR cover metadata,
+strict <=5 hashtags cap, real source_url in Auto-DM, and clean TTS phrasing.
 """
 import re
 from typing import Any
@@ -22,6 +23,14 @@ VALID_CARDS = (
 )
 VALID_PIPS = ("hook-square", "pip-right", "pip-left", "none", "outro-full")
 
+CATEGORY_LABELS = {
+    "viral_repo": "VIRAL GITHUB",
+    "breaking_tech": "BREAKING AI",
+    "bug_cve": "BUG & CVE",
+    "ai_tool": "AI TOOL",
+    "dev_workflow": "DEV TIPS",
+}
+
 
 def _clean_narration_for_tts(text: str, brand_handle: str) -> str:
     s = str(text or "").strip()
@@ -36,8 +45,10 @@ def _sanitize_director_job(
     raw: dict[str, Any],
     cfg: Config,
     preferred_style: str,
+    category: str = "viral_repo",
     source_url: str = "",
     avoid_style: str | None = None,
+    cover_defaults: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     style = preferred_style if preferred_style in VALID_STYLES else str(raw.get("style", "saas_editorial"))
     if style not in VALID_STYLES:
@@ -127,7 +138,16 @@ def _sanitize_director_job(
     else:
         dm_reply = dm_reply.replace("[LINK]", "").strip()
 
-    hashtags = [str(h) if str(h).startswith("#") else f"#{h}" for h in (raw.get("hashtags") or ["#aitools", "#tipsai", "#developer"])][:8]
+    # Instagram official best practice: strictly <= 5 relevant hashtags per post
+    raw_tags = raw.get("hashtags") or ["#aitools", "#tipsai", "#developer", "#github", "#teknologi"]
+    hashtags = [str(h) if str(h).startswith("#") else f"#{h}" for h in raw_tags if str(h).strip()][:5]
+
+    cd = cover_defaults or {}
+    first_scene = scenes_out[0] if scenes_out else {}
+    cover_kicker = str(raw.get("coverKicker") or cd.get("kicker") or first_scene.get("serifLead") or "Wajib tahu hari ini").strip()[:42]
+    cover_headline = str(raw.get("coverHeadline") or cd.get("headline") or first_scene.get("headline") or raw.get("topic") or "REPO VIRAL").upper().strip()[:32]
+    cover_badge = str(raw.get("coverBadge") or cd.get("badge") or "").strip()[:18]
+    category_label = str(raw.get("categoryLabel") or CATEGORY_LABELS.get(category, "VIRAL AI & TECH")).upper().strip()[:24]
 
     return {
         "topic": str(raw.get("topic", "Konten Reels Viral")).strip(),
@@ -138,6 +158,10 @@ def _sanitize_director_job(
         "dmKeyword": dm_kw,
         "dmReplyText": dm_reply,
         "sourceUrl": source_url,
+        "coverKicker": cover_kicker,
+        "coverHeadline": cover_headline,
+        "coverBadge": cover_badge,
+        "categoryLabel": category_label,
         "scenes": scenes_out,
     }
 
@@ -152,6 +176,7 @@ def generate_director_job(
     source_url: str = "",
     growth_lessons: list[str] | None = None,
     avoid_style: str | None = None,
+    cover_defaults: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     style_hint = (
         f'WAJIB gunakan style: "{preferred_style}".'
@@ -168,7 +193,7 @@ def generate_director_job(
     url_hint = f"SOURCE URL RESMI (masukkan langsung ke dmReplyText, JANGAN pakai [LINK]): {source_url}" if source_url else "Sertakan pesan DM ramah."
 
     prompt = f"""Kamu adalah Creative Director & Viral Scriptwriter Instagram Reels Indonesia terbaik (target pertumbuhan akun viral dalam 90 hari).
-Buat naskah video vertikal 9:16 ber-retensi tinggi (~50–65 detik, tepat {scene_count} adegan) dalam Bahasa Indonesia santai, tajam, konsisten memakai sapaan "aku/kamu" (JANGAN campur "gue/lu" dan "aku/kamu", JANGAN pakai simbol "@" di dalam `narration` agar suara TTS natural).
+Buat naskah video vertikal 9:16 ber-retensi tinggi yang PADAT & CEPAT (~40–55 detik, tepat {scene_count} adegan) dalam Bahasa Indonesia santai, tajam, konsisten memakai sapaan "aku/kamu" (JANGAN campur "gue/lu" dan "aku/kamu", JANGAN pakai simbol "@" di dalam `narration` agar suara TTS natural).
 
 KATEGORI: {category}
 TOPIK: {topic}
@@ -185,6 +210,7 @@ PELAJARAN GROWTH EVALUATOR:
 PROSES INTERNAL SEBELUM MENULIS:
 1. Buat 3 kandidat hook 0-3 detik (pattern interrupt / angka spesifik / curiosity gap).
 2. Pilih 1 hook TERKUAT untuk adegan `s1`.
+3. Buat teks thumbnail cover (`coverKicker`, `coverHeadline` 2–4 kata KAPITAL super tajam untuk grid 1:1, `coverBadge` 1–2 kata/angka pendek seperti "173K ★", "CVE KRITIS", "GRATIS").
 
 ATURAN STRUKTUR:
 - Adegan 1: hook terkuat 0-3 detik, pip="hook-square", cardType="vs_compare" atau "big_metric", serifLead italic + headline kapital maks 3 kata.
@@ -197,13 +223,18 @@ ATURAN STRUKTUR:
   6. "code_or_quote": {{"title":"terminal.sh","lines":["$ cmd 1","output 2"]}} (maks 4 baris valid)
   7. "big_metric": {{"value":"100%","caption":"..."}}
 - Adegan terakhir: pip="outro-full", mode="dark", eyebrow=null, serifLead=null, headline=null, subPill=null, cardType="outro_cta", cardData={{"keyword":"1_KATA_KAPITAL","dmSentText":"... ✓","followLabel":"+ Ikuti {cfg.brand_handle}"}}.
-- Tiap adegan "narration" 1-2 kalimat singkat yang enak diucapkan (total semua adegan 130-175 kata).
+- Tiap adegan "narration" 1-2 kalimat ringkas bertenaga (total semua adegan 110–145 kata agar completion rate tinggi!).
 - "highlights": 1 frasa kunci (1-3 kata persis ada di narration) untuk diberi kotak highlight!
+- "hashtags": TEPAT 5 hashtag paling relevan (aturan Instagram terbaru maks 5 hashtag!).
 
 Kembalikan HANYA JSON object valid:
 {{
   "topic": "{topic}",
   "style": "saas_editorial",
+  "coverKicker": "frasa pemicu 2-4 kata",
+  "coverHeadline": "JUDUL COVER TAJAM",
+  "coverBadge": "173K ★",
+  "categoryLabel": "{CATEGORY_LABELS.get(category, 'VIRAL AI & TECH')}",
   "dmKeyword": "KATAKUNCI",
   "dmReplyText": "pesan DM ramah lengkap dengan link asli (tanpa placeholder [LINK])",
   "caption": "caption Instagram menarik siap post + ajakan komen keyword",
@@ -217,7 +248,15 @@ Kembalikan HANYA JSON object valid:
             raw = parse_json_loose(call_agy_text(cfg, prompt))
             if not isinstance(raw, dict):
                 raise RuntimeError("Copywriter output is not a JSON object")
-            return _sanitize_director_job(raw, cfg, preferred_style, source_url=source_url, avoid_style=avoid_style)
+            return _sanitize_director_job(
+                raw,
+                cfg,
+                preferred_style,
+                category=category,
+                source_url=source_url,
+                avoid_style=avoid_style,
+                cover_defaults=cover_defaults,
+            )
         except Exception as exc:
             last_err = exc
     raise RuntimeError(f"Copywriter JSON parse gagal: {last_err}")

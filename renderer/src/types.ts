@@ -32,6 +32,13 @@ export interface SceneSpec {
   cardData: Record<string, any>;
 }
 
+export interface CoverSpec {
+  kicker?: string;
+  headline?: string;
+  badge?: string;
+  categoryLabel?: string;
+}
+
 export interface RenderJob {
   style: StyleId;
   brandHandle: string;
@@ -42,6 +49,7 @@ export interface RenderJob {
   audioEnvelope: number[];
   words: WordTiming[];
   scenes: SceneSpec[];
+  cover?: CoverSpec;
 }
 
 export interface ThemeTokens {

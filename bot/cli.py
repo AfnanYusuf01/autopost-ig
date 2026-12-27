@@ -9,6 +9,7 @@ from bot.config import load_config
 from bot.db import StudioDB
 from bot.skills.copywriter import generate_director_job
 from bot.skills.growth_evaluator import (
+    publish_due_scheduled_jobs,
     run_cron_evening,
     run_cron_hourly,
     run_cron_morning,
@@ -51,12 +52,14 @@ def main() -> None:
     sub.add_parser("cron-nightly", help="01:00 WIB deep research + render + QA + schedule")
     sub.add_parser("cron-morning", help="06:00 WIB Telegram briefing with online video links")
     sub.add_parser("cron-hourly", help="Hourly (:15) auto-publish + Auto-DM poll + metrics snapshot")
+    sub.add_parser("publish-due", help="Publish any due AI-scheduled Reels (lightweight, runs every 10 min)")
     sub.add_parser("cron-evening", help="18:00 WIB executive report + agy strategist lessons")
     sub.add_parser("test-notify", help="Send test push notification to Telegram")
 
     p_pub = sub.add_parser("publish", help="Publish an MP4 Reel straight to Instagram")
     p_pub.add_argument("mp4_path")
     p_pub.add_argument("--caption", required=True)
+    p_pub.add_argument("--cover", default="", help="Optional 1080x1920 JPEG cover thumbnail path")
 
     args = parser.parse_args()
     cfg = load_config()
@@ -106,12 +109,15 @@ def main() -> None:
         print(json.dumps(run_cron_morning(cfg, db), ensure_ascii=False, indent=2))
     elif args.cmd == "cron-hourly":
         print(json.dumps(run_cron_hourly(cfg, db), ensure_ascii=False, indent=2))
+    elif args.cmd == "publish-due":
+        print(json.dumps(publish_due_scheduled_jobs(cfg, db), ensure_ascii=False, indent=2))
     elif args.cmd == "cron-evening":
         print(json.dumps(run_cron_evening(cfg, db), ensure_ascii=False, indent=2))
     elif args.cmd == "test-notify":
         print(json.dumps(send_telegram_push(cfg, f"✅ Test notifikasi dari <b>IG Reels Studio ({cfg.brand_handle})</b>"), ensure_ascii=False, indent=2))
     elif args.cmd == "publish":
-        print(json.dumps(get_ig_driver(cfg, db).publish_reel(Path(args.mp4_path), args.caption), ensure_ascii=False, indent=2))
+        cp = Path(args.cover) if args.cover else None
+        print(json.dumps(get_ig_driver(cfg, db).publish_reel(Path(args.mp4_path), args.caption, cover_path=cp), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

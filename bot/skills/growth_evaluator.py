@@ -1,9 +1,10 @@
 """
 Skill 5: Autonomous 90-Day Growth Evaluator & Cron Orchestrator
-Runs 4 scheduled loops in WIB (`Asia/Jakarta`):
-- cron-nightly (01:00 WIB): Deep multi-source research -> mandatory viral GitHub repo (+ optional breaking tech) -> render -> QA -> preview token -> schedule prime-time slots
-- cron-morning (06:00 WIB): Refresh online player TTL & push Telegram briefing with clickable /watch/{token} video link(s) + Dashboard link
-- cron-hourly (:15 every hour): Auto-publish due Reels + Auto-DM comment polling + IG metrics snapshot + Breaking Radar
+Runs scheduled loops in WIB (`Asia/Jakarta`) via exact systemd timers:
+- cron-nightly (01:00 WIB): Diverse 6-pitch research -> AI decides optimal WIB posting time per pitch -> safe ramp-up selection (2->3->4->5/6 Reels/day) -> render MP4 + 1:1-safe JPEG cover -> QA -> 72h preview tokens
+- cron-morning (06:00 WIB): Refresh online player/cover TTL & push Telegram briefing with clickable /watch/{token}, cover preview, AI posting time + reason, and Dashboard link
+- publish-due (every 10 min): Ultra-lightweight DB check; publishes due Reels precisely near AI-decided times (with cover_url & >=3h gap guard!)
+- cron-hourly (:15 every hour): Gap-safe auto-publish fallback + Auto-DM comment polling + IG metrics snapshot + old media cleanup + Breaking Radar
 - cron-evening (18:00 WIB): Daily executive report to Telegram + `agy` 90-day strategist lessons saved to SQLite for tonight's 01:00 WIB run
 """
 import json
@@ -20,10 +21,26 @@ from bot.skills.agy_client import call_agy_text, parse_json_loose
 from bot.skills.copywriter import generate_director_job
 from bot.skills.ig_manager import GraphApiDriver, get_ig_driver
 from bot.skills.notifier import escape_html, send_telegram_push
-from bot.skills.research import fetch_cisa_kev, fetch_hacker_news_top, run_deep_daily_research
+from bot.skills.research import fetch_hacker_news_top, run_deep_daily_research
 from bot.skills.video_producer import produce_video
 
-PREVIEW_TTL_SEC = 72 * 3600.0  # 3 days so morning preview links stay alive
+PREVIEW_TTL_SEC = 72 * 3600.0  # 3 days so morning preview & cover links stay alive
+STYLE_ROTATION = ("saas_editorial", "dark_terminal", "neo_brutalist")
+CATEGORY_EMOJI = {
+    "viral_repo": "🔥 Repo GitHub Viral",
+    "breaking_tech": "⚡ Breaking AI / Tech",
+    "bug_cve": "🛡️ Bug & CVE Kritis",
+    "ai_tool": "🤖 AI Tool Pilihan",
+    "dev_workflow": "💻 Tips Developer",
+}
+BALANCED_SLOT_PRESETS = {
+    1: ["19:00"],
+    2: ["10:00", "19:00"],
+    3: ["07:00", "13:00", "19:00"],
+    4: ["07:00", "10:00", "16:00", "19:00"],
+    5: ["07:00", "10:00", "13:00", "16:00", "19:00"],
+    6: ["07:00", "10:00", "13:00", "16:00", "19:00", "22:00"],
+}
 
 
 def _now_wib(cfg: Config) -> datetime:
@@ -45,7 +62,7 @@ def _format_wib(ts: float | None, tz_name: str) -> str:
 
 def _build_full_caption(dj: dict[str, Any]) -> str:
     cap = (dj.get("caption") or "").strip()
-    tags = " ".join(dj.get("hashtags") or [])
+    tags = " ".join((dj.get("hashtags") or [])[:5])
     return f"{cap}\n\n{tags}".strip()[:2200]
 
 
@@ -57,10 +74,117 @@ def _dashboard_url(cfg: Config) -> str:
     return f"{cfg.public_base_url}/dashboard"
 
 
+def _account_days_active(cfg: Config, db: StudioDB) -> int:
+    """Estimate active days of the account from oldest published job or earliest IG insight post."""
+    oldest_ts = db.get_oldest_published_timestamp()
+    if oldest_ts:
+        d0 = datetime.fromtimestamp(oldest_ts, ZoneInfo(cfg.timezone)).date()
+        return max(1, (_now_wib(cfg).date() - d0).days + 1)
+
+    latest_ins = db.get_latest_insights()
+    posts = ((latest_ins or {}).get("summary") or {}).get("recent_posts") or []
+    timestamps = [str(p.get("timestamp", ""))[:10] for p in posts if p.get("timestamp")]
+    if timestamps:
+        try:
+            d0 = datetime.strptime(min(timestamps), "%Y-%m-%d").date()
+            return max(1, (_now_wib(cfg).date() - d0).days + 1)
+        except Exception:
+            pass
+    return 1
+
+
+def compute_daily_target(cfg: Config, db: StudioDB, pitches: list[dict[str, Any]]) -> tuple[int, str]:
+    """Compute safe daily Reel count using optional warm-up ramp-up capped at DAILY_MAX_POSTS (<=6)."""
+    safe_min = max(1, min(6, cfg.daily_min_posts))
+    safe_max = max(safe_min, min(6, cfg.daily_max_posts))
+    has_mega_breaking = any(
+        p.get("category") in ("breaking_tech", "bug_cve") and int(p.get("impact_score") or 0) >= 92
+        for p in pitches
+    )
+
+    if not cfg.auto_ramp_up:
+        target = min(safe_max, safe_min + (1 if has_mega_breaking else 0))
+        return target, f"Fixed target ({target}/hari; AUTO_RAMP_UP=false)"
+
+    days = _account_days_active(cfg, db)
+    if days <= 7:
+        base = min(safe_min, 2)
+        note = f"Warm-up Hari {days}/7 → {base} Reel/hari (anti-spam akun baru)"
+    elif days <= 14:
+        base = min(safe_min, 3)
+        note = f"Ramp-up Hari {days}/14 → {base} Reel/hari"
+    elif days <= 21:
+        base = min(safe_min, 4)
+        note = f"Ramp-up Hari {days}/21 → {base} Reel/hari"
+    else:
+        base = safe_min
+        note = f"Full Scale Hari {days} → {base} Reel/hari"
+
+    target = min(safe_max, base + (1 if (has_mega_breaking and days > 7) else 0))
+    if target > base:
+        note += " (+1 breaking score ≥92)"
+    return target, note
+
+
+def _choose_slot_times(cfg: Config, count: int) -> list[str]:
+    configured = [s.strip() for s in cfg.publish_slots_wib.split(",") if ":" in s]
+    if count in BALANCED_SLOT_PRESETS and len(configured) >= 5:
+        return BALANCED_SLOT_PRESETS[count]
+    if len(configured) >= count:
+        return configured[:count]
+    return BALANCED_SLOT_PRESETS.get(count, ["10:00", "19:00"])
+
+
+def _resolve_ai_schedule(pitches: list[dict[str, Any]], today_str: str, cfg: Config) -> list[tuple[dict[str, Any], float, str]]:
+    """
+    Use each pitch's AI-decided `recommended_post_time_wib` from the 01:00 WIB research step,
+    clamp to 06:30..23:15 WIB, sort chronologically, and enforce MIN_PUBLISH_GAP_MINUTES spacing.
+    Falls back cleanly to balanced preset slots only if AI omitted a valid HH:MM.
+    """
+    fallback_slots = _choose_slot_times(cfg, len(pitches))
+    min_gap_sec = max(60, cfg.min_publish_gap_minutes) * 60.0
+    max_ts = _parse_slot_ts(today_str, "23:15", cfg.timezone)
+
+    candidates: list[tuple[dict[str, Any], float, str]] = []
+    for idx, p in enumerate(pitches):
+        hhmm = str(p.get("recommended_post_time_wib") or "").strip()
+        reason = str(p.get("post_time_reason") or "").strip()
+        if not hhmm:
+            hhmm = fallback_slots[min(idx, len(fallback_slots) - 1)]
+            reason = reason or "Slot seimbang otomatis"
+        try:
+            ts = _parse_slot_ts(today_str, hhmm, cfg.timezone)
+        except Exception:
+            hhmm = fallback_slots[min(idx, len(fallback_slots) - 1)]
+            ts = _parse_slot_ts(today_str, hhmm, cfg.timezone)
+            reason = reason or "Slot seimbang otomatis"
+
+        # If running fallback after the AI time already passed today, schedule forward safely
+        if ts < time.time() + 300:
+            ts = time.time() + 900 + idx * min_gap_sec
+            reason = f"{reason} (digeser ke depan)"
+        candidates.append((p, ts, reason))
+
+    candidates.sort(key=lambda x: x[1])
+
+    # Enforce safe spacing >= MIN_PUBLISH_GAP_MINUTES while keeping within 23:15 WIB when possible
+    spaced: list[tuple[dict[str, Any], float, str]] = []
+    for p, ts, reason in candidates:
+        if spaced:
+            prev_ts = spaced[-1][1]
+            if ts - prev_ts < min_gap_sec:
+                ts = min(max_ts, prev_ts + min_gap_sec)
+                if ts <= prev_ts:
+                    ts = prev_ts + min_gap_sec
+                reason = f"{reason} (jarak ≥{cfg.min_publish_gap_minutes}m)"
+        spaced.append((p, ts, reason))
+    return spaced
+
+
 def _update_growth_memory(cfg: Config, db: StudioDB, insights: dict[str, Any]) -> dict[str, Any]:
     mem_path = cfg.data_dir / "growth_memory.json"
     posts = insights.get("recent_posts") or []
-    jobs = db.list_jobs(60)
+    jobs = db.list_jobs(80)
     media_to_meta = {
         str(j["ig_media_id"]): {"style": j["style"], "category": j.get("category", "viral_repo")}
         for j in jobs
@@ -77,20 +201,36 @@ def _update_growth_memory(cfg: Config, db: StudioDB, insights: dict[str, Any]) -
             rec["count"] += 1
             rec["eng_sum"] += eng
 
-    style_avg = {k: round(v["eng_sum"] / max(1, v["count"]), 2) for k, v in by_style.items()}
-    cat_avg = {k: round(v["eng_sum"] / max(1, v["count"]), 2) for k, v in by_cat.items()}
-
     mem = {
         "updated_at": _now_wib(cfg).isoformat(),
         "brand_handle": cfg.brand_handle,
         "followers": int(insights.get("followers") or 0),
         "media_count": int(insights.get("media_count") or 0),
-        "style_engagement_avg": style_avg,
-        "category_engagement_avg": cat_avg,
+        "days_active": _account_days_active(cfg, db),
+        "style_engagement_avg": {k: round(v["eng_sum"] / max(1, v["count"]), 2) for k, v in by_style.items()},
+        "category_engagement_avg": {k: round(v["eng_sum"] / max(1, v["count"]), 2) for k, v in by_cat.items()},
         "top_lessons": [l["lesson_text"] for l in db.list_growth_lessons(6)],
     }
     mem_path.write_text(json.dumps(mem, ensure_ascii=False, indent=2), encoding="utf-8")
     return mem
+
+
+def _cleanup_old_media(cfg: Config, db: StudioDB) -> int:
+    """Remove local MP4/JPG files of published jobs older than MEDIA_RETENTION_DAYS to protect VPS disk."""
+    removed = 0
+    for row in db.list_old_published_jobs(cfg.media_retention_days):
+        for col in ("mp4_path", "cover_path"):
+            p_str = row.get(col) or ""
+            if p_str:
+                p = Path(p_str)
+                try:
+                    if p.exists():
+                        p.unlink()
+                        removed += 1
+                except Exception:
+                    pass
+        db.update_job(row["id"], mp4_path="", cover_path="")
+    return removed
 
 
 def _render_and_schedule_pitch(
@@ -98,22 +238,28 @@ def _render_and_schedule_pitch(
     db: StudioDB,
     pitch: dict[str, Any],
     slot_ts: float,
+    time_reason: str,
     today_str: str,
     slot_idx: int,
     lessons: list[str],
+    forced_style: str,
 ) -> dict[str, Any]:
-    avoid_style = db.get_last_job_style()
     dj = generate_director_job(
         cfg,
         topic=pitch["title"],
         verified_facts=pitch.get("verified_facts") or [],
-        preferred_style=pitch.get("recommended_style", "auto"),
+        preferred_style=forced_style,
         scene_count=7,
         category=pitch.get("category", "viral_repo"),
         source_url=pitch.get("source_url", ""),
         growth_lessons=lessons,
-        avoid_style=avoid_style,
+        cover_defaults={
+            "kicker": pitch.get("cover_kicker", ""),
+            "headline": pitch.get("cover_headline", ""),
+            "badge": pitch.get("cover_badge", ""),
+        },
     )
+    dj["postTimeReason"] = time_reason
     full_caption = _build_full_caption(dj)
     job_id = db.create_job(
         topic=dj["topic"],
@@ -122,27 +268,34 @@ def _render_and_schedule_pitch(
         caption=full_caption,
         status="rendering",
         category=pitch.get("category", "viral_repo"),
-        notes=f"Auto-selected via 01:00 WIB research (impact={pitch.get('impact_score', 0)})",
+        notes=f"AI slot={slot_idx} | {time_reason}",
     )
 
     out_name = f"daily_{today_str.replace('-', '')}_s{slot_idx}_{job_id}.mp4"
     res = produce_video(cfg, dj, output_name=out_name)
 
-    token = secrets.token_urlsafe(18)
-    db.register_temp_media(token, res["mp4_path"], ttl_sec=PREVIEW_TTL_SEC)
+    video_token = secrets.token_urlsafe(18)
+    cover_token = secrets.token_urlsafe(18)
+    db.register_temp_media(video_token, res["mp4_path"], ttl_sec=PREVIEW_TTL_SEC)
+    if res.get("cover_path"):
+        db.register_temp_media(cover_token, res["cover_path"], ttl_sec=PREVIEW_TTL_SEC)
+
     db.upsert_dm_rule(
         dj["dmKeyword"],
         dj["dmReplyText"],
         reply_comment="Cek DM ya, info & link lengkapnya sudah aku kirim! 📩",
     )
     status = "ready_scheduled" if cfg.auto_publish_mode == "auto" else "rendered"
+    note = f"Alasan jam: {time_reason} | QA ok={res.get('qa_ok')} | {res.get('duration_s')}s | {res.get('size_mb')}MB | vol={res.get('mean_volume_db')}dB"
     db.update_job(
         job_id,
         status=status,
         mp4_path=res["mp4_path"],
-        preview_token=token,
+        cover_path=res.get("cover_path", ""),
+        preview_token=video_token,
+        cover_token=cover_token if res.get("cover_path") else "",
         scheduled_at=slot_ts if cfg.auto_publish_mode == "auto" else None,
-        notes=f"QA ok={res.get('qa_ok')} | {res.get('duration_s')}s | {res.get('size_mb')}MB | vol={res.get('mean_volume_db')}dB",
+        notes=note,
     )
     return {
         "job_id": job_id,
@@ -151,7 +304,9 @@ def _render_and_schedule_pitch(
         "style": dj["style"],
         "status": status,
         "scheduled_at": slot_ts,
-        "preview_token": token,
+        "time_reason": time_reason,
+        "preview_token": video_token,
+        "cover_token": cover_token if res.get("cover_path") else "",
         "dm_keyword": dj["dmKeyword"],
         "qa_ok": res.get("qa_ok"),
         "duration_s": res.get("duration_s"),
@@ -160,37 +315,110 @@ def _render_and_schedule_pitch(
     }
 
 
+def publish_due_scheduled_jobs(cfg: Config, db: StudioDB) -> dict[str, Any]:
+    """
+    Lightweight precision publisher (called every 10 min + inside hourly cron).
+    Performs zero network calls if nothing is due, enforces MIN_PUBLISH_GAP_MINUTES,
+    and uploads with custom 1:1-safe cover_url.
+    """
+    if cfg.auto_publish_mode != "auto":
+        return {"published": [], "skipped_gap": 0, "errors": []}
+
+    due_jobs = db.get_due_scheduled_jobs()
+    if not due_jobs:
+        return {"published": [], "skipped_gap": 0, "errors": []}
+
+    last_pub_ts = db.get_last_published_timestamp()
+    min_gap_sec = max(60, cfg.min_publish_gap_minutes) * 60.0
+    if last_pub_ts and (time.time() - last_pub_ts) < min_gap_sec:
+        return {"published": [], "skipped_gap": len(due_jobs), "errors": []}
+
+    job = due_jobs[0]
+    mp4 = Path(job.get("mp4_path") or "")
+    cpath = Path(job["cover_path"]) if job.get("cover_path") else None
+    if not mp4.exists():
+        db.update_job(job["id"], status="error", notes="MP4 file missing at publish time")
+        return {"published": [], "skipped_gap": 0, "errors": [f"job {job['id']}: MP4 missing"]}
+
+    drv = get_ig_driver(cfg, db)
+    try:
+        pub = drv.publish_reel(mp4, job.get("caption") or "", cover_path=cpath)
+        mid = str(pub.get("media_id") or "")
+        permalink = ""
+        if isinstance(drv, GraphApiDriver) and mid:
+            try:
+                m_info = drv._req(
+                    "GET",
+                    f"https://graph.facebook.com/v21.0/{mid}",
+                    {"fields": "permalink", "access_token": cfg.ig_access_token},
+                )
+                permalink = str(m_info.get("permalink") or "")
+            except Exception:
+                pass
+        db.update_job(job["id"], status="published", ig_media_id=mid, permalink=permalink)
+        send_telegram_push(
+            cfg,
+            f"🚀 <b>Reel Tayang Otomatis!</b>\n"
+            f"<b>{escape_html(job['topic'])}</b>\n"
+            f"Akun: <code>{escape_html(cfg.brand_handle)}</code> | Cover: {'✅ Custom' if pub.get('cover_used') else 'auto'}\n"
+            f"Media ID: <code>{escape_html(mid)}</code>\n"
+            + (f"Link: {permalink}" if permalink else ""),
+        )
+        return {
+            "published": [{"job_id": job["id"], "media_id": mid, "permalink": permalink, "topic": job["topic"], "cover_used": pub.get("cover_used", False)}],
+            "skipped_gap": 0,
+            "errors": [],
+        }
+    except Exception as exc:
+        err_txt = str(exc)[:240]
+        db.update_job(job["id"], status="error", notes=f"publish failed: {err_txt}")
+        send_telegram_push(cfg, f"⚠️ <b>Auto-Publish Gagal (Job #{job['id']})</b>\n<code>{escape_html(err_txt)}</code>")
+        return {"published": [], "skipped_gap": 0, "errors": [f"publish job {job['id']}: {err_txt}"]}
+
+
 def run_cron_nightly(cfg: Config, db: StudioDB) -> dict[str, Any]:
-    """01:00 WIB: Deep research -> generate & render 1–2 Reels -> QA -> schedule prime-time slots."""
+    """01:00 WIB: Diverse 6-pitch research + AI-decided posting times -> render MP4 + JPEG cover -> QA -> schedule."""
     started = time.time()
     today_str = _now_wib(cfg).strftime("%Y-%m-%d")
-    slot_times = [s.strip() for s in cfg.publish_slots_wib.split(",") if ":" in s] or ["12:00", "19:00"]
     lessons = [l["lesson_text"] for l in db.list_growth_lessons(6)]
 
     try:
-        slate = run_deep_daily_research(cfg, db)
-        selected: list[dict[str, Any]] = [slate["mandatory_repo_pitch"]]
-        breaking = slate.get("breaking_tech_pitch")
-        if cfg.daily_max_posts >= 2 and breaking:
-            if cfg.daily_min_posts >= 2 or int(breaking.get("impact_score", 0)) >= 80:
-                selected.append(breaking)
+        slate = run_deep_daily_research(cfg, db, target_count=max(6, cfg.daily_max_posts))
+        all_pitches = list(slate.get("pitches") or [])
+        if not all_pitches and slate.get("mandatory_repo_pitch"):
+            all_pitches = [slate["mandatory_repo_pitch"]]
+            if slate.get("breaking_tech_pitch"):
+                all_pitches.append(slate["breaking_tech_pitch"])
+
+        target_n, ramp_note = compute_daily_target(cfg, db, all_pitches)
+        selected_raw = all_pitches[:target_n]
+        scheduled = _resolve_ai_schedule(selected_raw, today_str, cfg)
 
         created_jobs: list[dict[str, Any]] = []
         errors: list[str] = []
-        for idx, pitch in enumerate(selected[: cfg.daily_max_posts], start=1):
-            hhmm = slot_times[min(idx - 1, len(slot_times) - 1)]
-            slot_ts = _parse_slot_ts(today_str, hhmm, cfg.timezone)
-            # If nightly fallback runs after slot time already passed, push +15 min from now
-            if slot_ts < time.time() + 300:
-                slot_ts = time.time() + (900 if idx == 1 else 7200)
+        last_style = db.get_last_job_style()
+        start_rot = (STYLE_ROTATION.index(last_style) + 1) if last_style in STYLE_ROTATION else 0
+
+        for idx, (pitch, slot_ts, time_reason) in enumerate(scheduled, start=1):
+            forced_style = STYLE_ROTATION[(start_rot + idx - 1) % len(STYLE_ROTATION)]
             try:
-                created_jobs.append(_render_and_schedule_pitch(cfg, db, pitch, slot_ts, today_str, idx, lessons))
+                created_jobs.append(
+                    _render_and_schedule_pitch(cfg, db, pitch, slot_ts, time_reason, today_str, idx, lessons, forced_style)
+                )
             except Exception as exc:
                 errors.append(f"slot {idx} ({pitch.get('title', '')}): {str(exc)[:220]}")
 
         status = "ok" if created_jobs and not errors else ("partial" if created_jobs else "error")
-        summary = f"Rendered {len(created_jobs)}/{len(selected)} Reel(s) for {today_str}" + (f" | {len(errors)} err" if errors else "")
-        detail = {"date": today_str, "sources": slate.get("source_summary"), "jobs": created_jobs, "errors": errors, "strategy": slate.get("strategy_note")}
+        summary = f"Rendered {len(created_jobs)}/{len(scheduled)} Reel(s) [{ramp_note}]" + (f" | {len(errors)} err" if errors else "")
+        detail = {
+            "date": today_str,
+            "ramp_note": ramp_note,
+            "target_count": len(scheduled),
+            "sources": slate.get("source_summary"),
+            "jobs": created_jobs,
+            "errors": errors,
+            "strategy": slate.get("strategy_note"),
+        }
         db.record_cron_run("cron-nightly", status, summary, detail, started, time.time())
         if not created_jobs:
             send_telegram_push(cfg, f"⚠️ <b>Nightly Cron Gagal ({escape_html(today_str)})</b>\n{escape_html('; '.join(errors))}")
@@ -203,7 +431,7 @@ def run_cron_nightly(cfg: Config, db: StudioDB) -> dict[str, Any]:
 
 
 def run_cron_morning(cfg: Config, db: StudioDB) -> dict[str, Any]:
-    """06:00 WIB: Ensure today's videos are ready and send Telegram briefing with clickable online links."""
+    """06:00 WIB: Ensure today's videos + covers are ready and send Telegram briefing with AI schedule & online links."""
     started = time.time()
     today_str = _now_wib(cfg).strftime("%Y-%m-%d")
     jobs = db.list_ready_jobs_for_date(today_str, cfg.timezone)
@@ -223,32 +451,40 @@ def run_cron_morning(cfg: Config, db: StudioDB) -> dict[str, Any]:
             return {"status": "error", "summary": str(exc)}
 
     latest_res = db.get_latest_research()
-    strat = (latest_res or {}).get("payload", {}).get("strategy_note", "")
+    res_payload = (latest_res or {}).get("payload") or {}
+    strat = res_payload.get("strategy_note", "")
+    _, ramp_note = compute_daily_target(cfg, db, res_payload.get("pitches") or [])
 
     lines = [
         f"🌅 <b>Briefing Pagi {escape_html(cfg.brand_handle)} — {escape_html(today_str)}</b>",
-        f"Mode tayang: <code>{escape_html(cfg.auto_publish_mode)}</code>" + (" (fallback render baru)" if fallback_used else ""),
+        f"Mode: <code>{escape_html(cfg.auto_publish_mode)}</code> | {escape_html(ramp_note)}" + (" (fallback)" if fallback_used else ""),
+        f"Total siap tayang hari ini: <b>{len(unpublished)} Reel</b> (jam tayang dipilih AI saat riset 01:00 WIB)",
         "",
     ]
     for idx, j in enumerate(unpublished, start=1):
         tok = j.get("preview_token") or ""
+        ctok = j.get("cover_token") or ""
         if tok and j.get("mp4_path") and Path(j["mp4_path"]).exists():
             db.register_temp_media(tok, j["mp4_path"], ttl_sec=PREVIEW_TTL_SEC)
+        if ctok and j.get("cover_path") and Path(j["cover_path"]).exists():
+            db.register_temp_media(ctok, j["cover_path"], ttl_sec=PREVIEW_TTL_SEC)
         dj = j.get("director") or {}
-        cat_label = "🔥 Repo GitHub Viral" if j.get("category") == "viral_repo" else "⚡ Breaking AI / Tech"
+        cat_label = CATEGORY_EMOJI.get(j.get("category", "viral_repo"), "🔥 Konten Viral")
+        time_reason = dj.get("postTimeReason") or ""
         watch_url = f"{cfg.public_base_url}/watch/{tok}" if (cfg.public_base_url and tok) else "(PUBLIC_BASE_URL belum diset)"
-        mp4_url = f"{cfg.public_base_url}/media/{tok}.mp4" if (cfg.public_base_url and tok) else ""
+        cover_url = f"{cfg.public_base_url}/media/{ctok}.jpg" if (cfg.public_base_url and ctok) else ""
         lines.extend(
             [
                 f"<b>{idx}. {escape_html(j['topic'])}</b>",
-                f"   • Kategori: {cat_label} | Gaya: <code>{escape_html(j['style'])}</code>",
-                f"   • Jadwal: <b>{escape_html(_format_wib(j.get('scheduled_at'), cfg.timezone))}</b>",
+                f"   • {cat_label} | Gaya: <code>{escape_html(j['style'])}</code>",
+                f"   • Jam Tayang AI: <b>{escape_html(_format_wib(j.get('scheduled_at'), cfg.timezone))}</b>"
+                + (f" — <i>{escape_html(time_reason)}</i>" if time_reason else ""),
                 f"   • Keyword DM: <code>{escape_html(dj.get('dmKeyword', '-'))}</code>",
                 f"   • Preview Online: {watch_url}",
             ]
         )
-        if mp4_url:
-            lines.append(f"   • Direct MP4: {mp4_url}")
+        if cover_url:
+            lines.append(f"   • Cover Thumbnail: {cover_url}")
         lines.append("")
 
     if strat:
@@ -259,59 +495,25 @@ def run_cron_morning(cfg: Config, db: StudioDB) -> dict[str, Any]:
 
     send_res = send_telegram_push(cfg, "\n".join(lines), disable_web_page_preview=False)
     summary = f"Sent morning briefing ({len(unpublished)} ready video(s), ok={send_res.get('ok')})"
-    db.record_cron_run("cron-morning", "ok" if send_res.get("ok") else "warning", summary, {"count": len(unpublished), "fallback": fallback_used}, started, time.time())
+    db.record_cron_run("cron-morning", "ok" if send_res.get("ok") else "warning", summary, {"count": len(unpublished), "fallback": fallback_used, "ramp": ramp_note}, started, time.time())
     return {"status": "ok", "summary": summary, "ready_count": len(unpublished), "telegram": send_res}
 
 
 def run_cron_hourly(cfg: Config, db: StudioDB) -> dict[str, Any]:
-    """Every hour (:15 WIB): publish due Reels, poll Auto-DM comments, snapshot metrics, breaking radar."""
+    """Every hour (:15 WIB): auto-publish fallback, Auto-DM poll, metrics snapshot, disk cleanup, breaking radar."""
     started = time.time()
     now_dt = _now_wib(cfg)
-    published: list[dict[str, Any]] = []
     dms_sent = 0
     snapshots = 0
+    cleaned_files = 0
     breaking_alerts: list[str] = []
-    errors: list[str] = []
+
+    pub_res = publish_due_scheduled_jobs(cfg, db)
+    published = pub_res["published"]
+    skipped_gap = pub_res["skipped_gap"]
+    errors: list[str] = list(pub_res["errors"])
 
     drv = get_ig_driver(cfg, db)
-
-    # 1) Auto-publish due scheduled Reels
-    if cfg.auto_publish_mode == "auto":
-        for job in db.get_due_scheduled_jobs():
-            mp4 = Path(job.get("mp4_path") or "")
-            if not mp4.exists():
-                db.update_job(job["id"], status="error", notes="MP4 file missing at publish time")
-                errors.append(f"job {job['id']}: MP4 missing")
-                continue
-            try:
-                pub = drv.publish_reel(mp4, job.get("caption") or "")
-                mid = str(pub.get("media_id") or "")
-                permalink = ""
-                if isinstance(drv, GraphApiDriver) and mid:
-                    try:
-                        m_info = drv._req(
-                            "GET",
-                            f"https://graph.facebook.com/v21.0/{mid}",
-                            {"fields": "permalink", "access_token": cfg.ig_access_token},
-                        )
-                        permalink = str(m_info.get("permalink") or "")
-                    except Exception:
-                        pass
-                db.update_job(job["id"], status="published", ig_media_id=mid, permalink=permalink)
-                published.append({"job_id": job["id"], "media_id": mid, "permalink": permalink, "topic": job["topic"]})
-                send_telegram_push(
-                    cfg,
-                    f"🚀 <b>Reel Tayang Otomatis!</b>\n"
-                    f"<b>{escape_html(job['topic'])}</b>\n"
-                    f"Akun: <code>{escape_html(cfg.brand_handle)}</code>\n"
-                    f"Media ID: <code>{escape_html(mid)}</code>\n"
-                    + (f"Link: {permalink}" if permalink else ""),
-                )
-            except Exception as exc:
-                err_txt = str(exc)[:240]
-                db.update_job(job["id"], status="error", notes=f"publish failed: {err_txt}")
-                errors.append(f"publish job {job['id']}: {err_txt}")
-                send_telegram_push(cfg, f"⚠️ <b>Auto-Publish Gagal (Job #{job['id']})</b>\n<code>{escape_html(err_txt)}</code>")
 
     # 2) Insights snapshot + memory update
     insights: dict[str, Any] = {}
@@ -340,10 +542,10 @@ def run_cron_hourly(cfg: Config, db: StudioDB) -> dict[str, Any]:
     except Exception as exc:
         errors.append(f"insights: {str(exc)[:180]}")
 
-    # 3) Auto-DM comment polling (reliable even without Meta App Review webhooks)
+    # 3) Auto-DM comment polling
     if cfg.auto_dm_poll_enabled and isinstance(drv, GraphApiDriver) and insights.get("recent_posts"):
         brand_lower = cfg.brand_handle.lstrip("@").lower()
-        for p in (insights.get("recent_posts") or [])[:5]:
+        for p in (insights.get("recent_posts") or [])[:6]:
             mid = str(p.get("id") or "")
             if not mid:
                 continue
@@ -373,7 +575,11 @@ def run_cron_hourly(cfg: Config, db: StudioDB) -> dict[str, Any]:
                     errors.append(f"auto-dm {cid}: {str(exc)[:120]}")
                     db.mark_comment_handled(cid, mid, f"ERR:{rule['keyword']}")
 
-    # 4) Breaking Radar during daytime (08:00–21:00 WIB)
+    # 4) Disk hygiene cleanup once/day during 03:xx WIB
+    if now_dt.hour == 3:
+        cleaned_files = _cleanup_old_media(cfg, db)
+
+    # 5) Breaking Radar during daytime (08:00–21:00 WIB)
     if 8 <= now_dt.hour <= 21:
         try:
             hn_hot = [h for h in fetch_hacker_news_top(8) if int(h.get("score") or 0) >= 650]
@@ -384,8 +590,8 @@ def run_cron_hourly(cfg: Config, db: StudioDB) -> dict[str, Any]:
             pass
 
     status = "ok" if not errors else "warning"
-    summary = f"pub={len(published)} | snap={snapshots} | dm={dms_sent} | err={len(errors)}"
-    detail = {"published": published, "snapshots": snapshots, "dms_sent": dms_sent, "breaking": breaking_alerts, "errors": errors}
+    summary = f"pub={len(published)} | gap_wait={skipped_gap} | snap={snapshots} | dm={dms_sent} | clean={cleaned_files} | err={len(errors)}"
+    detail = {"published": published, "skipped_gap": skipped_gap, "snapshots": snapshots, "dms_sent": dms_sent, "cleaned_files": cleaned_files, "breaking": breaking_alerts, "errors": errors}
     db.record_cron_run("cron-hourly", status, summary, detail, started, time.time())
     return {"status": status, "summary": summary, **detail}
 
@@ -402,7 +608,6 @@ def run_cron_evening(cfg: Config, db: StudioDB) -> dict[str, Any]:
     recent_posts = insights.get("recent_posts") or []
     insights_ok = bool(insights.get("insights_available"))
 
-    # Save an evening snapshot too
     for p in recent_posts:
         mid = str(p.get("id") or "")
         if not mid:
@@ -424,29 +629,26 @@ def run_cron_evening(cfg: Config, db: StudioDB) -> dict[str, Any]:
     deltas = db.get_account_deltas_24h()
     dms_today = db.count_handled_comments_today(cfg.timezone)
     mem = _update_growth_memory(cfg, db, insights)
+    days_active = _account_days_active(cfg, db)
+    _, ramp_note = compute_daily_target(cfg, db, [])
+    phase = (
+        "Fase 1: Kalibrasi & Hook Test (Hari 1–30)"
+        if days_active <= 30
+        else ("Fase 2: Scale Format Pemenang (Hari 31–60)" if days_active <= 60 else "Fase 3: Otoritas & Viral Loop (Hari 61–90)")
+    )
 
-    # Calculate 90-day phase from oldest post or today
-    days_active = 1
-    if recent_posts:
-        try:
-            oldest = min(str(p.get("timestamp", ""))[:10] for p in recent_posts if p.get("timestamp"))
-            if oldest:
-                d0 = datetime.strptime(oldest, "%Y-%m-%d").date()
-                d_now = _now_wib(cfg).date()
-                days_active = max(1, (d_now - d0).days + 1)
-        except Exception:
-            pass
-    phase = "Fase 1: Kalibrasi & Hook Test (Hari 1–30)" if days_active <= 30 else ("Fase 2: Scale Format Pemenang (Hari 31–60)" if days_active <= 60 else "Fase 3: Otoritas & Viral Loop (Hari 61–90)")
+    quota_info = drv.get_publishing_limit() if isinstance(drv, GraphApiDriver) else {}
 
-    # Ask `agy` for executive evaluation & 2 concrete lessons for tonight's 01:00 WIB cron
     eval_context = {
         "date": today_str,
         "day_of_90": days_active,
         "phase": phase,
+        "ramp_status": ramp_note,
         "followers": followers,
         "followers_delta_24h": deltas.get("followers_delta", 0),
         "media_count": media_count,
         "dms_sent_today": dms_today,
+        "api_quota": quota_info,
         "insights_api_available": insights_ok,
         "recent_posts": [
             {
@@ -464,7 +666,7 @@ def run_cron_evening(cfg: Config, db: StudioDB) -> dict[str, Any]:
         "memory": mem,
     }
 
-    analysis_summary = "Evaluasi berjalan baik; pertahankan konsistensi 1–2 Reels/hari."
+    analysis_summary = "Evaluasi berjalan baik; pertahankan konsistensi & rotasi 3 gaya visual."
     lessons_new: list[str] = []
     try:
         prompt = f"""Kamu adalah Instagram Growth Strategist untuk target akun {cfg.brand_handle} berkembang besar & viral dalam 90 hari.
@@ -477,8 +679,8 @@ Kembalikan HANYA JSON object valid:
 {{
   "summary": "2-3 kalimat evaluasi tajam Bahasa Indonesia (jujur sesuai data)",
   "lessons": [
-    "aturan aksi konkret 1 untuk riset/hook/copywriting besok",
-    "aturan aksi konkret 2 untuk gaya visual/CTA/jadwal besok"
+    "aturan aksi konkret 1 untuk riset/hook/cover besok",
+    "aturan aksi konkret 2 untuk gaya visual/CTA/jam posting besok"
   ]
 }}"""
         parsed = parse_json_loose(call_agy_text(cfg, prompt, timeout=90))
@@ -491,21 +693,23 @@ Kembalikan HANYA JSON object valid:
     for ls in lessons_new:
         db.save_growth_lesson("evening_eval", ls, {"followers": followers, "day": days_active})
 
-    # Format Telegram evening report
     f_delta = int(deltas.get("followers_delta", 0))
     f_sign = f"+{f_delta}" if f_delta >= 0 else str(f_delta)
     lines = [
         f"📊 <b>Laporan Sore {escape_html(cfg.brand_handle)} — {escape_html(today_str)}</b>",
         f"<b>{escape_html(phase)}</b> (Hari {days_active}/90)",
+        f"Jadwal: {escape_html(ramp_note)}",
         "",
         f"• Followers: <b>{followers}</b> ({f_sign} / 24 jam)",
         f"• Total Reels: <b>{media_count}</b>",
         f"• Auto-DM Terkirim Hari Ini: <b>{dms_today}</b>",
     ]
+    if quota_info.get("ok"):
+        lines.append(f"• Kuota Publish API 24 jam: <b>{quota_info['quota_usage']}/{quota_info['quota_total']}</b>")
     if insights_ok:
         lines.append(f"• Views (recent): <b>{insights.get('total_views_recent', 0)}</b> | Reach: <b>{insights.get('total_reach_recent', 0)}</b>")
     else:
-        lines.append("• Views/Reach API: <i>belum aktif (perlu izin instagram_manage_insights di Meta App; cek langsung di IG Insights untuk angka views).</i>")
+        lines.append("• Views/Reach API: <i>perlu izin instagram_manage_insights di Meta App; cek langsung di IG Insights untuk angka views.</i>")
 
     lines.extend(["", "<b>Performa Postingan Terbaru:</b>"])
     for p in recent_posts[:5]:

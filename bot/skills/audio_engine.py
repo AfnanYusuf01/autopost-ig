@@ -482,6 +482,14 @@ def build_audio_and_render_job(
         prev = prev * 0.32 + norm * 0.68 if norm > prev else prev * 0.72 + norm * 0.28
         env.append(round(prev, 4))
 
+    first_scene = director_job.get("scenes", [{}])[0] if director_job.get("scenes") else {}
+    cover_spec = {
+        "kicker": str(director_job.get("coverKicker") or first_scene.get("serifLead") or "Wajib tahu hari ini").strip(),
+        "headline": str(director_job.get("coverHeadline") or first_scene.get("headline") or director_job.get("topic") or "REPO VIRAL").strip()[:36],
+        "badge": str(director_job.get("coverBadge") or "").strip()[:20],
+        "categoryLabel": str(director_job.get("categoryLabel") or "VIRAL AI & TECH").strip()[:26],
+    }
+
     return {
         "style": director_job["style"],
         "brandHandle": director_job.get("brandHandle", cfg.brand_handle),
@@ -492,4 +500,5 @@ def build_audio_and_render_job(
         "audioEnvelope": env,
         "words": all_words,
         "scenes": scenes_out,
+        "cover": cover_spec,
     }, voice_used

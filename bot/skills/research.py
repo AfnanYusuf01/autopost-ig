@@ -195,34 +195,84 @@ def fetch_cisa_kev(limit: int = 6) -> list[dict[str, str]]:
         return []
 
 
+ID_DAYS = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
+
+
+def _sanitize_post_time_wib(raw: Any) -> str:
+    s = str(raw or "").strip()
+    m = re.match(r"^(\d{1,2}):(\d{2})$", s)
+    if not m:
+        return ""
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return ""
+    # Clamp inside healthy audience window 06:30..23:15 WIB
+    total_m = hh * 60 + mm
+    total_m = max(6 * 60 + 30, min(23 * 60 + 15, total_m))
+    return f"{total_m // 60:02d}:{total_m % 60:02d}"
+
+
+def _extract_hourly_engagement(insights_summary: dict[str, Any] | None, tz_name: str) -> dict[str, Any]:
+    """Summarize historical post-hour engagement (WIB) so the 01:00 AI can learn best posting times."""
+    posts = (insights_summary or {}).get("recent_posts") or []
+    buckets: dict[str, dict[str, float]] = {}
+    tz = ZoneInfo(tz_name)
+    for p in posts:
+        ts_raw = str(p.get("timestamp") or "")
+        if not ts_raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00")).astimezone(tz)
+            hour_key = f"{dt.hour:02d}:00"
+            eng = float(p.get("like_count") or 0) + float(p.get("comments_count") or 0) * 3.0
+            rec = buckets.setdefault(hour_key, {"posts": 0, "eng_sum": 0.0})
+            rec["posts"] += 1
+            rec["eng_sum"] += eng
+        except Exception:
+            continue
+    return {k: {"posts": int(v["posts"]), "avg_eng": round(v["eng_sum"] / max(1, v["posts"]), 2)} for k, v in sorted(buckets.items())}
+
+
 def _sanitize_pitch(p: dict[str, Any], default_category: str, fallback_idx: int) -> dict[str, Any]:
     valid_styles = {"saas_editorial", "neo_brutalist", "dark_terminal"}
     style = str(p.get("recommended_style", "saas_editorial"))
     if style not in valid_styles:
         style = "saas_editorial"
+    valid_cats = {"viral_repo", "breaking_tech", "bug_cve", "ai_tool", "dev_workflow"}
+    cat = str(p.get("category") or default_category).strip()
+    if cat not in valid_cats:
+        cat = default_category
     try:
         impact = max(0, min(100, int(p.get("impact_score", 70) or 70)))
     except (TypeError, ValueError):
         impact = 70
     return {
         "id": int(p.get("id", fallback_idx) or fallback_idx),
-        "category": str(p.get("category") or default_category),
+        "category": cat,
         "title": str(p.get("title", f"Ide #{fallback_idx}")).strip(),
         "hook": str(p.get("hook", "")).strip(),
         "angle": str(p.get("angle", "")).strip(),
         "recommended_style": style,
         "source_url": str(p.get("source_url", "")).strip(),
         "impact_score": impact,
+        "cover_kicker": str(p.get("cover_kicker", "")).strip()[:42],
+        "cover_headline": str(p.get("cover_headline", "")).upper().strip()[:32],
+        "cover_badge": str(p.get("cover_badge", "")).strip()[:18],
+        "recommended_post_time_wib": _sanitize_post_time_wib(p.get("recommended_post_time_wib")),
+        "post_time_reason": str(p.get("post_time_reason", "")).strip()[:120],
         "verified_facts": [str(f) for f in (p.get("verified_facts") or [])][:5],
     }
 
 
-def run_deep_daily_research(cfg: Config, db: StudioDB | None = None) -> dict[str, Any]:
-    """Full 01:00 WIB multi-source research producing mandatory viral repo + breaking tech slate."""
+def run_deep_daily_research(cfg: Config, db: StudioDB | None = None, target_count: int = 6) -> dict[str, Any]:
+    """Full 01:00 WIB multi-source research producing a diverse 6-pitch slate with cover copy & AI-decided WIB posting times."""
     tz = ZoneInfo(cfg.timezone)
     today_dt = datetime.now(tz)
     today_str = today_dt.strftime("%Y-%m-%d")
+    day_name = ID_DAYS[today_dt.weekday()]
+    is_weekend = today_dt.weekday() >= 5
     recent_cutoff = (today_dt - timedelta(days=90)).strftime("%Y-%m-%d")
+    n_pitches = max(4, min(8, int(target_count or 6)))
 
     trending_daily = fetch_github_trending(10, since="daily")
     trending_weekly = fetch_github_trending(6, since="weekly")
@@ -238,6 +288,8 @@ def run_deep_daily_research(cfg: Config, db: StudioDB | None = None) -> dict[str
     recent_topics = db.list_recent_topics(21) if db else []
     lessons = [l["lesson_text"] for l in (db.list_growth_lessons(8) if db else [])]
     insights = db.get_latest_insights() if db else None
+    insights_summary = insights.get("summary") if insights else None
+    hourly_eng = _extract_hourly_engagement(insights_summary, cfg.timezone)
 
     source_summary = {
         "github_daily": len(trending_daily),
@@ -251,10 +303,14 @@ def run_deep_daily_research(cfg: Config, db: StudioDB | None = None) -> dict[str
 
     context = {
         "date_wib": today_str,
+        "day_of_week": day_name,
+        "is_weekend": is_weekend,
+        "min_publish_gap_minutes": cfg.min_publish_gap_minutes,
         "brand_niche": cfg.brand_niche,
+        "historical_post_hour_engagement_wib": hourly_eng,
         "avoid_duplicate_topics_last_21_days": recent_topics[:20],
         "growth_lessons_from_eval": lessons,
-        "latest_ig_insights": insights.get("summary") if insights else None,
+        "latest_ig_insights": insights_summary,
         "github_trending_daily": trending_daily,
         "github_trending_weekly": trending_weekly,
         "github_rising_new_ai_repos": new_ai_repos,
@@ -264,83 +320,78 @@ def run_deep_daily_research(cfg: Config, db: StudioDB | None = None) -> dict[str
         "cisa_critical_cves": cisa_kev,
     }
 
-    prompt = f"""Kamu adalah Head of Content & Social Media Researcher untuk akun Instagram @{cfg.brand_handle.lstrip('@')} yang menargetkan pertumbuhan viral dalam 90 hari.
-Analisis DATA NYATA hari ini ({today_str} WIB) di bawah. DILARANG mengarang angka bintang, CVE, atau berita di luar data ini!
-Hindari topik yang mirip dengan `avoid_duplicate_topics_last_21_days`.
+    prompt = f"""Kamu adalah Head of Content, Growth Strategist & Social Media Researcher untuk akun Instagram @{cfg.brand_handle.lstrip('@')} (target pertumbuhan viral 90 hari).
+Analisis DATA NYATA hari ini ({day_name}, {today_str} WIB, weekend={is_weekend}). DILARANG mengarang angka bintang, CVE, atau berita di luar data ini!
+Hindari topik mirip dengan `avoid_duplicate_topics_last_21_days`.
 
 DATA RISET NYATA:
 {json.dumps(context, ensure_ascii=False, indent=2)}
 
-Aturan seleksi:
-1. `mandatory_repo_pitch` (WAJIB, category: "viral_repo"): pilih 1 repo GitHub paling viral/berguna dari `github_trending_daily`, `github_trending_weekly`, atau `github_rising_new_ai_repos`. Wajib cantumkan `source_url` GitHub persis (`https://github.com/...`) dan angka stars nyata di `verified_facts`.
-2. `breaking_tech_pitch` (category: "breaking_tech"): pilih berita teknologi/AI terbesar hari ini (misal: rilis model AI baru, reset kuota Gemini/Claude/Antigravity, outage besar, atau bug/CVE internasional kritis dari `cisa_critical_cves`/`hacker_news_top`/`breaking_rss_news`). Beri `impact_score` jujur 0-100 (>=80 berarti sangat penting & wajib tayang hari ini sebagai video ke-2). Wajib cantumkan `source_url` nyata.
-3. `alternates`: 2 ide cadangan terverifikasi.
-4. `recommended_style`: pilih paling cocok dari `"saas_editorial"`, `"neo_brutalist"`, atau `"dark_terminal"`.
+ATURAN WAJIB:
+1. Buat tepat {n_pitches} ide Reels dalam array `pitches` yang beragam dan saling melengkapi:
+   - Minimal 2 ide category `"viral_repo"` (repo GitHub trending/baru nyata dengan `source_url` GitHub persis & angka stars di `verified_facts`)
+   - Minimal 1 ide category `"breaking_tech"` (berita AI terbaru / model baru / reset kuota Gemini/Claude/Antigravity / outage besar)
+   - Minimal 1 ide category `"bug_cve"` (CVE / bug kritis internasional nyata dari `cisa_critical_cves` atau `breaking_rss_news` / HN)
+   - Sisanya `"ai_tool"` atau `"dev_workflow"` berpotensi saves & shares tinggi.
+   Urutkan dari prioritas dampak tertinggi ke terendah (`pitches[0]` WAJIB `"viral_repo"` terbaik hari ini!).
+2. TENTUKAN SENDIRI **JAM POSTING TERBAIK (`recommended_post_time_wib`)** untuk tiap ide!
+   - Format `"HH:MM"` WIB (antara `"06:30"` sampai `"23:00"`), sesuaikan dengan hari ({day_name}, weekend={is_weekend}), jenis konten, & `historical_post_hour_engagement_wib`.
+   - Jarak antar jam posting minimal **3 jam ({cfg.min_publish_gap_minutes} menit)** supaya tidak kena spam filter & tidak kanibal reach!
+   - Tulis alasan singkat `post_time_reason` (contoh: "Scroll pagi sebelum kerja", "Istirahat makan siang", "Prime time santai malam").
+3. Isi teks thumbnail cover tajam untuk tiap ide: `cover_kicker` (2-4 kata), `cover_headline` (2-4 kata KAPITAL), `cover_badge` (1-2 kata/angka pendek seperti "173K ★", "CVE KRITIS", "MODEL BARU").
+4. `recommended_style`: rotasikan dari `"saas_editorial"`, `"dark_terminal"`, dan `"neo_brutalist"`.
 
 Kembalikan HANYA JSON object valid dengan struktur persis:
 {{
-  "mandatory_repo_pitch": {{
-    "id": 1,
-    "category": "viral_repo",
-    "title": "judul tajam <= 65 karakter",
-    "hook": "hook 0-3 detik gaya ngobrol Indonesia santai",
-    "angle": "kenapa audiens Indonesia bakal save & share",
-    "recommended_style": "saas_editorial",
-    "source_url": "https://github.com/owner/repo",
-    "impact_score": 88,
-    "verified_facts": ["fakta 1 dengan angka", "fakta 2"]
-  }},
-  "breaking_tech_pitch": {{
-    "id": 2,
-    "category": "breaking_tech",
-    "title": "judul berita tajam <= 65 karakter",
-    "hook": "hook 0-3 detik penuh rasa ingin tahu",
-    "angle": "kenapa berita ini mendesak diketahui hari ini",
-    "recommended_style": "dark_terminal",
-    "source_url": "https://...",
-    "impact_score": 85,
-    "verified_facts": ["fakta nyata 1", "fakta nyata 2"]
-  }},
-  "alternates": [
+  "pitches": [
     {{
-      "id": 3,
+      "id": 1,
       "category": "viral_repo",
-      "title": "...",
-      "hook": "...",
-      "angle": "...",
-      "recommended_style": "neo_brutalist",
-      "source_url": "https://...",
-      "impact_score": 72,
-      "verified_facts": ["..."]
-    }},
-    {{
-      "id": 4,
-      "category": "breaking_tech",
-      "title": "...",
-      "hook": "...",
-      "angle": "...",
+      "title": "judul tajam <= 65 karakter",
+      "hook": "hook 0-3 detik gaya ngobrol Indonesia santai",
+      "angle": "kenapa audiens Indonesia bakal save & share",
       "recommended_style": "saas_editorial",
-      "source_url": "https://...",
-      "impact_score": 70,
-      "verified_facts": ["..."]
+      "source_url": "https://github.com/owner/repo",
+      "impact_score": 90,
+      "cover_kicker": "Repo lagi viral",
+      "cover_headline": "UI LEVEL PRO",
+      "cover_badge": "173K ★",
+      "recommended_post_time_wib": "07:10",
+      "post_time_reason": "Scroll pagi sebelum kerja untuk developer",
+      "verified_facts": ["fakta 1 dengan angka nyata", "fakta 2"]
     }}
   ],
-  "strategy_note": "1 kalimat alasan strategi konten hari ini untuk target viral 90 hari"
+  "strategy_note": "1-2 kalimat alasan pemilihan topik & jam posting hari ini ({day_name}) untuk target viral 90 hari"
 }}"""
 
     raw_text = call_agy_text(cfg, prompt, timeout=max(cfg.agy_timeout, 150))
     parsed = parse_json_loose(raw_text)
-    if not isinstance(parsed, dict) or not parsed.get("mandatory_repo_pitch"):
-        raise RuntimeError("Deep daily research output missing mandatory_repo_pitch")
+    if not isinstance(parsed, dict):
+        raise RuntimeError("Deep daily research output is not a JSON object")
+
+    raw_pitches = parsed.get("pitches")
+    if isinstance(raw_pitches, list) and raw_pitches:
+        pitches = [_sanitize_pitch(x, "viral_repo" if i == 1 else "dev_workflow", i) for i, x in enumerate(raw_pitches[:n_pitches], start=1)]
+    elif parsed.get("mandatory_repo_pitch"):
+        pitches = [_sanitize_pitch(parsed["mandatory_repo_pitch"], "viral_repo", 1)]
+        if parsed.get("breaking_tech_pitch"):
+            pitches.append(_sanitize_pitch(parsed["breaking_tech_pitch"], "breaking_tech", 2))
+        for i, alt in enumerate(parsed.get("alternates") or [], start=3):
+            pitches.append(_sanitize_pitch(alt, "viral_repo", i))
+    else:
+        raise RuntimeError("Deep daily research output missing pitches")
+
+    mandatory_repo = next((p for p in pitches if p["category"] == "viral_repo"), pitches[0])
+    breaking_tech = next((p for p in pitches if p["category"] in ("breaking_tech", "bug_cve")), None)
 
     payload = {
         "run_date": today_str,
+        "day_of_week": day_name,
         "source_summary": source_summary,
-        "mandatory_repo_pitch": _sanitize_pitch(parsed["mandatory_repo_pitch"], "viral_repo", 1),
-        "breaking_tech_pitch": _sanitize_pitch(parsed.get("breaking_tech_pitch") or {}, "breaking_tech", 2)
-        if parsed.get("breaking_tech_pitch")
-        else None,
-        "alternates": [_sanitize_pitch(x, "viral_repo", i) for i, x in enumerate(parsed.get("alternates") or [], start=3)][:2],
+        "pitches": pitches,
+        "mandatory_repo_pitch": mandatory_repo,
+        "breaking_tech_pitch": breaking_tech,
+        "alternates": [p for p in pitches if p is not mandatory_repo and p is not breaking_tech][:4],
         "strategy_note": str(parsed.get("strategy_note", "")).strip(),
     }
 

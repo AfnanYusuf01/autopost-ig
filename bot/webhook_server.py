@@ -58,6 +58,17 @@ def serve_temp_media(token: str):
     return FileResponse(str(p), media_type="video/mp4", filename=p.name)
 
 
+@app.get("/media/{token}.jpg")
+def serve_temp_cover(token: str):
+    fpath = db.get_temp_media(token)
+    if not fpath:
+        raise HTTPException(status_code=404, detail="Cover token expired or not found")
+    p = Path(fpath)
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Cover file missing")
+    return FileResponse(str(p), media_type="image/jpeg", filename=p.name)
+
+
 @app.get("/watch/{token}", response_class=HTMLResponse)
 def watch_online_video(token: str):
     fpath = db.get_temp_media(token)
@@ -76,6 +87,13 @@ def watch_online_video(token: str):
     caption = html.escape(str(job.get("caption") or dj.get("caption") or ""))
     kw = html.escape(str(dj.get("dmKeyword") or "-"))
     sched = html.escape(_fmt_wib(job.get("scheduled_at")))
+    cover_tok = str(job.get("cover_token") or "")
+    poster_attr = f'poster="/media/{html.escape(cover_tok)}.jpg"' if cover_tok else ""
+    cover_btn = (
+        f' <a class="btn" style="background:#334155" href="/media/{html.escape(cover_tok)}.jpg" download>🖼 Download Cover</a>'
+        if cover_tok
+        else ""
+    )
     src_url = str(dj.get("sourceUrl") or "")
     src_link = f'<a href="{html.escape(src_url)}" target="_blank" rel="noopener" style="color:#38bdf8">{html.escape(src_url)}</a>' if src_url else "-"
 
@@ -99,8 +117,8 @@ def watch_online_video(token: str):
 <body>
   <div class="wrap">
     <div class="player-card">
-      <video src="/media/{html.escape(token)}.mp4" controls playsinline preload="metadata"></video>
-      <div><a class="btn" href="/media/{html.escape(token)}.mp4" download>⬇ Download MP4 (1080×1920)</a></div>
+      <video src="/media/{html.escape(token)}.mp4" {poster_attr} controls playsinline preload="metadata"></video>
+      <div><a class="btn" href="/media/{html.escape(token)}.mp4" download>⬇ Download MP4 (1080×1920)</a>{cover_btn}</div>
     </div>
     <div class="meta-card">
       <div style="margin-bottom:10px">
@@ -149,6 +167,12 @@ def dashboard(
     job_rows = []
     for j in jobs:
         tok = j.get("preview_token") or ""
+        ctok = j.get("cover_token") or ""
+        thumb_img = (
+            f'<img src="/media/{html.escape(ctok)}.jpg" style="width:42px;height:74px;object-fit:cover;border-radius:6px;border:1px solid #334155" />'
+            if ctok
+            else '<span class="sub">-</span>'
+        )
         watch = f'<a href="/watch/{html.escape(tok)}" target="_blank">▶ Tonton</a>' if tok else "-"
         live = f'<a href="{html.escape(j["permalink"])}" target="_blank">🔗 Live</a>' if j.get("permalink") else "-"
         actions = ""
@@ -158,7 +182,7 @@ def dashboard(
                 f'<button onclick="act({j["id"]}, \'skip\')" class="b-skip">Skip</button>'
             )
         job_rows.append(
-            f"<tr><td>#{j['id']}</td><td>{html.escape(j['topic'])}</td><td><code>{html.escape(j['style'])}</code></td>"
+            f"<tr><td>#{j['id']}</td><td>{thumb_img}</td><td>{html.escape(j['topic'])}</td><td><code>{html.escape(j['style'])}</code></td>"
             f"<td><span class='st'>{html.escape(j['status'])}</span></td><td>{html.escape(_fmt_wib(j.get('scheduled_at')))}</td>"
             f"<td>{watch} · {live}</td><td>{actions}</td></tr>"
         )
@@ -228,8 +252,8 @@ def dashboard(
 
     <div class="card" style="margin-bottom:18px;overflow-x:auto">
       <h3 style="margin:0 0 10px">🎬 Antrean & Riwayat Video</h3>
-      <table><thead><tr><th>ID</th><th>Topik</th><th>Gaya</th><th>Status</th><th>Jadwal</th><th>Link</th><th>Aksi</th></tr></thead>
-      <tbody>{''.join(job_rows) or "<tr><td colspan='7'>Belum ada job</td></tr>"}</tbody></table>
+      <table><thead><tr><th>ID</th><th>Cover</th><th>Topik</th><th>Gaya</th><th>Status</th><th>Jadwal</th><th>Link</th><th>Aksi</th></tr></thead>
+      <tbody>{''.join(job_rows) or "<tr><td colspan='8'>Belum ada job</td></tr>"}</tbody></table>
     </div>
 
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">
@@ -276,7 +300,8 @@ def api_publish_job(job_id: int, request: Request, key: str = Query(""), studio_
     if not mp4.exists():
         raise HTTPException(status_code=400, detail="MP4 missing")
     drv = get_ig_driver(cfg, db)
-    pub = drv.publish_reel(mp4, job.get("caption") or "")
+    cpath = Path(job["cover_path"]) if job.get("cover_path") else None
+    pub = drv.publish_reel(mp4, job.get("caption") or "", cover_path=cpath)
     mid = str(pub.get("media_id") or "")
     permalink = ""
     if isinstance(drv, GraphApiDriver) and mid:

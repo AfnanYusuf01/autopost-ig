@@ -27,7 +27,7 @@ class InstagramDriver(ABC):
     def check_connection(self) -> dict[str, Any]: ...
 
     @abstractmethod
-    def publish_reel(self, mp4_path: Path, caption: str) -> dict[str, Any]: ...
+    def publish_reel(self, mp4_path: Path, caption: str, cover_path: Path | None = None) -> dict[str, Any]: ...
 
     @abstractmethod
     def get_insights(self) -> dict[str, Any]: ...
@@ -73,27 +73,59 @@ class GraphApiDriver(InstagramDriver):
         )
         return {"driver": self.name, "ok": True, **info}
 
-    def publish_reel(self, mp4_path: Path, caption: str) -> dict[str, Any]:
+    def get_publishing_limit(self) -> dict[str, Any]:
+        """Check official Meta 24-hour rolling content_publishing_limit quota."""
+        self._require_creds()
+        try:
+            res = self._req(
+                "GET",
+                f"{GRAPH_API_BASE}/{self.cfg.ig_user_id}/content_publishing_limit",
+                {"fields": "quota_usage,config", "access_token": self.cfg.ig_access_token},
+            )
+            data = (res.get("data") or [{}])[0]
+            cfg_obj = data.get("config") or {}
+            return {
+                "ok": True,
+                "quota_usage": int(data.get("quota_usage", 0) or 0),
+                "quota_total": int(cfg_obj.get("quota_total", 100) or 100),
+            }
+        except Exception as e:
+            return {"ok": False, "quota_usage": 0, "quota_total": 100, "reason": str(e)[:140]}
+
+    def publish_reel(self, mp4_path: Path, caption: str, cover_path: Path | None = None) -> dict[str, Any]:
         self._require_creds()
         if not self.cfg.public_base_url:
             raise RuntimeError("PUBLIC_BASE_URL wajib diisi untuk IG_DRIVER=graph_api (agar Meta bisa menarik file MP4)")
         if not mp4_path.exists():
             raise FileNotFoundError(str(mp4_path))
 
+        limit = self.get_publishing_limit()
+        if limit.get("ok") and int(limit.get("quota_usage", 0)) >= 90:
+            raise RuntimeError(f"Kuota publish Meta 24 jam hampir penuh ({limit['quota_usage']}/{limit['quota_total']})")
+
         token = secrets.token_urlsafe(18)
+        cover_token = ""
         self.db.register_temp_media(token, str(mp4_path), ttl_sec=1800)
         video_url = f"{self.cfg.public_base_url}/media/{token}.mp4"
+        media_payload: dict[str, Any] = {
+            "media_type": "REELS",
+            "video_url": video_url,
+            "caption": caption,
+            "share_to_feed": "true",
+            "access_token": self.cfg.ig_access_token,
+        }
+        if cover_path and cover_path.exists() and (cover_path.stat().st_size < 8 * 1024 * 1024):
+            cover_token = secrets.token_urlsafe(18)
+            self.db.register_temp_media(cover_token, str(cover_path), ttl_sec=1800)
+            media_payload["cover_url"] = f"{self.cfg.public_base_url}/media/{cover_token}.jpg"
+        else:
+            media_payload["thumb_offset"] = "2000"
+
         try:
             container = self._req(
                 "POST",
                 f"{GRAPH_API_BASE}/{self.cfg.ig_user_id}/media",
-                {
-                    "media_type": "REELS",
-                    "video_url": video_url,
-                    "caption": caption,
-                    "share_to_feed": "true",
-                    "access_token": self.cfg.ig_access_token,
-                },
+                media_payload,
             )
             creation_id = container["id"]
 
@@ -116,9 +148,16 @@ class GraphApiDriver(InstagramDriver):
                 f"{GRAPH_API_BASE}/{self.cfg.ig_user_id}/media_publish",
                 {"creation_id": creation_id, "access_token": self.cfg.ig_access_token},
             )
-            return {"driver": self.name, "media_id": pub.get("id"), "status": "published"}
+            return {
+                "driver": self.name,
+                "media_id": pub.get("id"),
+                "status": "published",
+                "cover_used": bool(cover_token),
+            }
         finally:
             self.db.delete_temp_media(token)
+            if cover_token:
+                self.db.delete_temp_media(cover_token)
 
     def get_insights(self) -> dict[str, Any]:
         self._require_creds()
@@ -362,11 +401,14 @@ class InstagrapiDriver(InstagramDriver):
         info = cl.account_info()
         return {"driver": self.name, "ok": True, "username": info.username, "user_id": str(info.pk)}
 
-    def publish_reel(self, mp4_path: Path, caption: str) -> dict[str, Any]:
+    def publish_reel(self, mp4_path: Path, caption: str, cover_path: Path | None = None) -> dict[str, Any]:
         if not mp4_path.exists():
             raise FileNotFoundError(str(mp4_path))
         cl = self._get_client()
-        media = cl.clip_upload(mp4_path, caption=caption)
+        kwargs: dict[str, Any] = {"caption": caption}
+        if cover_path and cover_path.exists():
+            kwargs["thumbnail"] = cover_path
+        media = cl.clip_upload(mp4_path, **kwargs)
         return {"driver": self.name, "media_id": str(media.pk), "code": media.code, "status": "published"}
 
     def get_insights(self) -> dict[str, Any]:

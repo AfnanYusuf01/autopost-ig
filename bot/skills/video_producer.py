@@ -108,6 +108,34 @@ def make_telegram_preview(mp4_path: Path) -> Path:
     return preview
 
 
+def render_cover_jpg(cfg: Config, out_jpg: Path, style_override: str | None = None) -> Path:
+    """Render 1080x1920 JPEG cover (center 1:1 grid safe zone, < 8 MB) via Remotion ReelCover."""
+    cmd = [
+        "npx",
+        "remotion",
+        "still",
+        "src/index.ts",
+        "ReelCover",
+        str(out_jpg),
+        "--frame=0",
+        "--image-format=jpeg",
+        "--jpeg-quality=92",
+        f"--gl={cfg.remotion_gl}",
+    ]
+    if style_override:
+        cmd.append(f'--props={json.dumps({"styleOverride": style_override})}')
+    if cfg.chromium_executable and Path(cfg.chromium_executable).exists():
+        cmd.append(f"--browser-executable={cfg.chromium_executable}")
+
+    subprocess.run(cmd, cwd=str(cfg.renderer_dir), check=True)
+    if not out_jpg.exists():
+        raise RuntimeError(f"Cover render missing: {out_jpg}")
+    size_mb = out_jpg.stat().st_size / (1024 * 1024)
+    if size_mb >= 8.0:
+        raise RuntimeError(f"Cover JPEG exceeds Meta 8 MB limit: {size_mb:.2f} MB")
+    return out_jpg
+
+
 def produce_video(
     cfg: Config,
     director_job: dict[str, Any],
@@ -118,6 +146,7 @@ def produce_video(
     ts = time.strftime("%Y%m%d_%H%M%S")
     fname = output_name or f"{_slug(director_job.get('topic', 'reel'))}_{director_job['style']}_{ts}.mp4"
     out_mp4 = cfg.out_dir / fname
+    out_cover = out_mp4.with_name(f"{out_mp4.stem}_cover.jpg")
 
     audio_mp3 = cfg.renderer_dir / "public" / "audio" / "master_mix.mp3"
     render_job, voice_used = build_audio_and_render_job(
@@ -130,6 +159,9 @@ def produce_video(
 
     job_json = cfg.renderer_dir / "src" / "data" / "render_job.json"
     job_json.write_text(json.dumps(render_job, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # Render high-CTR 1080x1920 cover thumbnail (center 1:1 grid safe)
+    render_cover_jpg(cfg, out_cover)
 
     cmd = [
         "npx",
@@ -148,4 +180,10 @@ def produce_video(
 
     subprocess.run(cmd, cwd=str(cfg.renderer_dir), check=True)
     meta = qa_check_mp4(out_mp4)
-    return {"mp4_path": str(out_mp4), "voice_used": voice_used, "style": director_job["style"], **meta}
+    return {
+        "mp4_path": str(out_mp4),
+        "cover_path": str(out_cover),
+        "voice_used": voice_used,
+        "style": director_job["style"],
+        **meta,
+    }

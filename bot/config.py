@@ -76,7 +76,7 @@ class Config:
 
     # Public Bio Resource Hub
     bio_public_url: str = os.getenv("BIO_PUBLIC_URL", "https://devnan.161-97-88-73.sslip.io").strip().rstrip("/")
-    bio_display_name: str = os.getenv("BIO_DISPLAY_NAME", "@dev.nan_ · Afnan Yusuf").strip()
+    bio_display_name: str = os.getenv("BIO_DISPLAY_NAME", "@dev.nan_").strip()
     bio_tagline: str = os.getenv("BIO_TAGLINE", "Kurasi Repo GitHub Viral, Berita AI & Dev Automation").strip()
     bio_ig_url: str = os.getenv("BIO_IG_URL", "").strip()
 

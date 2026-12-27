@@ -554,8 +554,8 @@ def render_bio_hub_html(cfg: Config, resources: list[dict[str, Any]]) -> str:
     <main id="list" class="list"></main>
 
     <section id="kontak" class="contact">
-      <h2>Butuh sesuatu atau mau kolaborasi?</h2>
-      <p class="contact-sub">Untuk jasa web/app, AI automation, endorse, atau tanya seputar konten, langsung DM saja ke Instagram <strong>{html.escape(handle_clean)}</strong>.</p>
+      <h2>Perlu sesuatu?</h2>
+      <p class="contact-sub">Kalau ada pertanyaan atau kebutuhan, langsung DM saja ke Instagram <strong>{html.escape(handle_clean)}</strong>.</p>
       <a class="btn btn-primary" href="{html.escape(ig_url)}" target="_blank" rel="noopener">DM {html.escape(handle_clean)} ↗</a>
     </section>
 

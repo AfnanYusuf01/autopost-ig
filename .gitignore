@@ -7,6 +7,7 @@ data/first_*.json
 data/agy_draft.json
 data/growth_memory.json
 data/content_preferences.json
+data/bio_covers/
 data/models/
 data/voices/
 data/logs/

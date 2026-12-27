@@ -55,6 +55,7 @@ class Config:
     out_dir: Path = STUDIO_ROOT / "out"
     data_dir: Path = STUDIO_ROOT / "data"
     public_media_dir: Path = STUDIO_ROOT / "data" / "public_media"
+    bio_covers_dir: Path = STUDIO_ROOT / "data" / "bio_covers"
 
     # Antigravity CLI (`agy`) — uses your signed-in Antigravity account, NO GEMINI_API_KEY needed!
     agy_bin: str = _resolve_agy_bin(os.getenv("AGY_BIN", "agy").strip())
@@ -72,6 +73,12 @@ class Config:
         "BRAND_NICHE",
         "AI tools, repo GitHub viral, teknologi, model AI terbaru, bug/CVE internasional, dan produktivitas developer",
     ).strip()
+
+    # Public Bio Resource Hub
+    bio_public_url: str = os.getenv("BIO_PUBLIC_URL", "https://devnan.161-97-88-73.sslip.io").strip().rstrip("/")
+    bio_display_name: str = os.getenv("BIO_DISPLAY_NAME", "@dev.nan_ · Afnan Yusuf").strip()
+    bio_tagline: str = os.getenv("BIO_TAGLINE", "Kurasi Repo GitHub Viral, Berita AI & Dev Automation").strip()
+    bio_ig_url: str = os.getenv("BIO_IG_URL", "").strip()
 
     # Telegram interactive bot (optional, polling)
     telegram_bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -132,4 +139,5 @@ def load_config() -> Config:
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     cfg.public_media_dir.mkdir(parents=True, exist_ok=True)
+    cfg.bio_covers_dir.mkdir(parents=True, exist_ok=True)
     return cfg

@@ -2,7 +2,9 @@
 import hashlib
 import hmac
 import html
+import re
 import secrets
+import time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -10,6 +12,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Cookie, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
+from bot.bio_page import render_bio_hub_html
 from bot.config import load_config
 from bot.db import StudioDB
 from bot.skills.ig_manager import GraphApiDriver, get_ig_driver
@@ -17,7 +20,143 @@ from bot.skills.notifier import escape_html, send_telegram_push
 
 cfg = load_config()
 db = StudioDB(cfg.db_path)
+try:
+    db.backfill_bio_resources(cfg.bio_covers_dir, seed_first_reel=True)
+except Exception as _exc:
+    print(f"[bio backfill warn] {_exc}")
+
 app = FastAPI(title="IG Reels Studio — Growth Autopilot Server")
+
+_COVER_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(jpg|jpeg|png|webp)$")
+_CONTACT_RATE_BUCKETS: dict[str, list[float]] = {}
+_VALID_BIO_CATEGORIES = {"viral_repo", "breaking_tech", "bug_cve", "ai_tool", "dev_workflow"}
+
+
+def _client_ip_hash(request: Request) -> str:
+    xff = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    raw_ip = xff or (request.client.host if request.client else "unknown")
+    return hashlib.sha256(raw_ip.encode("utf-8")).hexdigest()
+
+
+def _check_contact_rate(ip_hash: str, limit: int = 3, window_sec: float = 600.0) -> bool:
+    now = time.time()
+    recent = [ts for ts in _CONTACT_RATE_BUCKETS.get(ip_hash, []) if (now - ts) < window_sec]
+    if len(recent) >= limit:
+        _CONTACT_RATE_BUCKETS[ip_hash] = recent
+        return False
+    recent.append(now)
+    _CONTACT_RATE_BUCKETS[ip_hash] = recent
+    return True
+
+
+def _public_resource_dict(r: dict) -> dict:
+    cover_fn = str(r.get("cover_filename") or "").strip()
+    return {
+        "id": int(r["id"]),
+        "title": str(r.get("title") or ""),
+        "summary": str(r.get("summary") or ""),
+        "source_url": str(r.get("source_url") or ""),
+        "source_domain": str(r.get("source_domain") or ""),
+        "category": str(r.get("category") or "viral_repo"),
+        "dm_keyword": str(r.get("dm_keyword") or ""),
+        "hashtags": str(r.get("hashtags") or ""),
+        "ig_permalink": str(r.get("ig_permalink") or ""),
+        "cover_url": f"/bio-covers/{cover_fn}" if cover_fn else "",
+        "is_pinned": bool(r.get("is_pinned")),
+        "click_count": int(r.get("click_count") or 0),
+        "published_at": r.get("published_at") or r.get("created_at"),
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+def bio_hub_home():
+    items = db.list_bio_resources(include_hidden=False, include_unpublished=False, limit=300)
+    return HTMLResponse(render_bio_hub_html(cfg, items))
+
+
+@app.get("/bio-covers/{filename}")
+def serve_bio_cover(filename: str):
+    if not _COVER_NAME_RE.match(filename) or ".." in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    target = (cfg.bio_covers_dir / filename).resolve()
+    base = cfg.bio_covers_dir.resolve()
+    if base not in target.parents or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Cover not found")
+    ext = target.suffix.lower()
+    mtype = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}.get(ext, "image/jpeg")
+    return FileResponse(str(target), media_type=mtype, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/resources")
+def api_list_public_resources(
+    q: str = Query(""),
+    category: str = Query(""),
+    limit: int = Query(100, ge=1, le=300),
+):
+    rows = db.list_bio_resources(
+        include_hidden=False,
+        include_unpublished=False,
+        category=category,
+        query=q,
+        limit=limit,
+    )
+    return JSONResponse({"total": len(rows), "items": [_public_resource_dict(r) for r in rows]})
+
+
+@app.get("/go/{res_id}")
+def go_bio_resource(res_id: int):
+    url = db.increment_bio_click(res_id)
+    if not url:
+        raise HTTPException(status_code=404, detail="Resource URL not found")
+    return RedirectResponse(url, status_code=302)
+
+
+@app.post("/api/contact")
+async def api_contact_submit(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Format data tidak valid.")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Format data tidak valid.")
+
+    # Honeypot silently absorbs bots without sending Telegram alerts
+    if str(body.get("company_site") or "").strip():
+        return JSONResponse({"ok": True, "message": "Pesan berhasil dikirim!"})
+
+    ip_hash = _client_ip_hash(request)
+    if not _check_contact_rate(ip_hash):
+        raise HTTPException(status_code=429, detail="Terlalu banyak pesan dalam waktu singkat. Coba lagi beberapa menit lagi ya.")
+
+    name = str(body.get("name") or "").strip()
+    contact_info = str(body.get("contact_info") or "").strip()
+    category = str(body.get("category") or "Lainnya").strip()
+    message = str(body.get("message") or "").strip()
+
+    if not (2 <= len(name) <= 80):
+        raise HTTPException(status_code=400, detail="Nama harus antara 2–80 karakter.")
+    if not (3 <= len(contact_info) <= 120):
+        raise HTTPException(status_code=400, detail="Kontak balasan harus antara 3–120 karakter.")
+    if not (2 <= len(category) <= 60):
+        category = "Lainnya"
+    if not (5 <= len(message) <= 1200):
+        raise HTTPException(status_code=400, detail="Pesan harus antara 5–1200 karakter.")
+
+    tg_ok = False
+    try:
+        tg_text = (
+            f"📬 <b>Pesan Baru dari Website Bio {escape_html(cfg.brand_handle)}</b>\n\n"
+            f"👤 <b>Nama:</b> {escape_html(name)}\n"
+            f"📞 <b>Kontak:</b> {escape_html(contact_info)}\n"
+            f"🏷 <b>Keperluan:</b> {escape_html(category)}\n\n"
+            f"💬 <b>Pesan:</b>\n{escape_html(message)}"
+        )
+        tg_ok = bool(send_telegram_push(cfg, tg_text))
+    except Exception as exc:
+        print(f"[contact tg warn] {exc}")
+
+    db.save_contact_message(name=name, contact_info=contact_info, category=category, message=message, ip_hash=ip_hash, notified=tg_ok)
+    return JSONResponse({"ok": True, "message": "Pesan berhasil dikirim! Aku akan segera menghubungi kamu."})
 
 
 def _fmt_wib(ts: float | None) -> str:
@@ -163,6 +302,54 @@ def dashboard(
     rules = db.list_dm_rules()
     lessons = db.list_growth_lessons(8)
     crons = db.list_cron_runs(16)
+    bio_all = db.list_bio_resources(include_hidden=True, include_unpublished=True, limit=120)
+    contact_msgs = db.list_contact_messages(20)
+    bio_public_count = sum(1 for b in bio_all if b.get("is_published") and not b.get("is_hidden"))
+    bio_url_btn = html.escape(cfg.bio_public_url or "/")
+
+    bio_rows = []
+    for b in bio_all:
+        bid = int(b["id"])
+        cfn = str(b.get("cover_filename") or "")
+        bthumb = (
+            f'<img src="/bio-covers/{html.escape(cfn)}" style="width:40px;height:40px;object-fit:cover;border-radius:8px;border:1px solid #334155" />'
+            if cfn
+            else '<span class="sub">-</span>'
+        )
+        st_label = "Hidden" if b.get("is_hidden") else ("Live" if b.get("is_published") else "Draft")
+        pin_txt = "Unpin" if b.get("is_pinned") else "Pin"
+        hide_txt = "Show" if b.get("is_hidden") else "Hide"
+        pub_btn = (
+            f'<button onclick="bioToggle({bid}, {{\'is_published\': true}})" class="b-pub">Publish</button> '
+            if not b.get("is_published")
+            else ""
+        )
+        b_edit_title = html.escape(str(b.get("title") or "").replace("'", "\\'"))
+        src_dom = html.escape(str(b.get("source_domain") or "-"))
+        src_href = html.escape(str(b.get("source_url") or "#"))
+        bio_rows.append(
+            f"<tr><td>#{bid}</td><td>{bthumb}</td>"
+            f"<td><b>{'★ ' if b.get('is_pinned') else ''}{html.escape(str(b.get('title') or ''))}</b><br>"
+            f"<a href='{src_href}' target='_blank' class='sub'>{src_dom}</a></td>"
+            f"<td><code>{html.escape(str(b.get('dm_keyword') or '-'))}</code></td>"
+            f"<td>{int(b.get('click_count') or 0)}</td>"
+            f"<td><span class='st'>{st_label}</span></td>"
+            f"<td style='white-space:nowrap'>"
+            f"{pub_btn}"
+            f"<button onclick=\"bioToggle({bid}, {{is_pinned: {str(not bool(b.get('is_pinned'))).lower()}}})\" class='b-skip'>{pin_txt}</button> "
+            f"<button onclick=\"bioToggle({bid}, {{is_hidden: {str(not bool(b.get('is_hidden'))).lower()}}})\" class='b-skip'>{hide_txt}</button> "
+            f"<button onclick=\"bioRename({bid}, '{b_edit_title}')\" class='b-skip'>Edit</button> "
+            f"<button onclick=\"bioDelete({bid})\" style='background:#7f1d1d;color:#fecaca'>Hapus</button>"
+            f"</td></tr>"
+        )
+
+    contact_rows = "".join(
+        f"<tr><td>{html.escape(_fmt_wib(m.get('created_at')))}</td>"
+        f"<td><b>{html.escape(str(m.get('name') or ''))}</b><br><span class='sub'>{html.escape(str(m.get('contact_info') or ''))}</span></td>"
+        f"<td><span class='st'>{html.escape(str(m.get('category') or ''))}</span></td>"
+        f"<td style='max-width:340px;white-space:pre-wrap'>{html.escape(str(m.get('message') or ''))}</td></tr>"
+        for m in contact_msgs
+    ) or "<tr><td colspan='4'>Belum ada pesan masuk dari form kontak.</td></tr>"
 
     job_rows = []
     for j in jobs:
@@ -233,8 +420,13 @@ def dashboard(
 </head>
 <body>
   <div class="wrap">
-    <h1 style="margin:0 0 4px">🚀 IG Reels Growth Autopilot — {html.escape(cfg.brand_handle)}</h1>
-    <div class="sub">Mode: <code>{html.escape(cfg.auto_publish_mode)}</code> · Jadwal WIB: 01:00 Riset/Render · 06:00 Briefing · :15 Hourly Eval & Auto-DM · 18:00 Report</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <div>
+        <h1 style="margin:0 0 4px">🚀 IG Reels Growth Autopilot — {html.escape(cfg.brand_handle)}</h1>
+        <div class="sub">Mode: <code>{html.escape(cfg.auto_publish_mode)}</code> · Jadwal WIB: 01:00 Riset/Render · 06:00 Briefing · :15 Hourly Eval & Auto-DM · 18:00 Report</div>
+      </div>
+      <a href="{bio_url_btn}" target="_blank" style="background:#f97316;color:#fff;padding:10px 16px;border-radius:10px;font-weight:700;font-size:13px">🌐 Buka Website Bio ({bio_public_count} Live)</a>
+    </div>
 
     <div class="grid">
       <div class="card"><div class="sub">Followers</div><div class="num">{int(ins_sum.get('followers') or 0)} <span style="font-size:14px;color:#34d399">({f_sign})</span></div></div>
@@ -268,6 +460,33 @@ def dashboard(
     </div>
 
     <div class="card" style="margin-top:18px;overflow-x:auto">
+      <h3 style="margin:0 0 10px">🔗 Katalog Link Bio ({bio_public_count} Publik / {len(bio_all)} Total)</h3>
+      <form id="bioAddForm" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:14px">
+        <input name="title" required placeholder="Judul sumber" style="background:#070b14;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px">
+        <input name="source_url" required placeholder="https://github.com/..." style="background:#070b14;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px">
+        <select name="category" style="background:#070b14;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px">
+          <option value="viral_repo">Repo GitHub</option>
+          <option value="breaking_tech">Breaking AI</option>
+          <option value="bug_cve">Bug & CVE</option>
+          <option value="ai_tool">AI Tools</option>
+          <option value="dev_workflow">Dev Tips</option>
+        </select>
+        <input name="dm_keyword" placeholder="Keyword komen (opsional)" style="background:#070b14;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px">
+        <input name="ig_permalink" placeholder="Link Reel IG (opsional)" style="background:#070b14;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px">
+        <input name="summary" placeholder="Ringkasan singkat (opsional)" style="background:#070b14;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px">
+        <button type="submit" class="b-pub" style="padding:8px 12px">+ Tambah Sumber</button>
+      </form>
+      <table><thead><tr><th>ID</th><th>Cover</th><th>Judul & Sumber</th><th>Keyword</th><th>Klik</th><th>Status</th><th>Aksi</th></tr></thead>
+      <tbody>{''.join(bio_rows) or "<tr><td colspan='7'>Belum ada resource bio</td></tr>"}</tbody></table>
+    </div>
+
+    <div class="card" style="margin-top:18px;overflow-x:auto">
+      <h3 style="margin:0 0 10px">📬 Pesan Masuk (Form Kontak Website Bio)</h3>
+      <table><thead><tr><th>Waktu</th><th>Pengirim</th><th>Keperluan</th><th>Pesan</th></tr></thead>
+      <tbody>{contact_rows}</tbody></table>
+    </div>
+
+    <div class="card" style="margin-top:18px;overflow-x:auto">
       <h3 style="margin:0 0 10px">⏱ Log Cron Terbaru</h3>
       <table><thead><tr><th>Job</th><th>Status</th><th>Ringkasan</th><th>Waktu</th></tr></thead><tbody>{cron_rows}</tbody></table>
     </div>
@@ -280,6 +499,45 @@ def dashboard(
       alert(JSON.stringify(data));
       location.reload();
     }}
+    async function bioToggle(id, body) {{
+      const res = await fetch(`/api/bio/resources/${{id}}`, {{
+        method: 'PATCH',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify(body),
+      }});
+      if (!res.ok) {{ alert('Gagal update: ' + (await res.text())); return; }}
+      location.reload();
+    }}
+    async function bioRename(id, currentTitle) {{
+      const next = prompt('Edit judul sumber:', currentTitle);
+      if (next === null || !next.trim()) return;
+      await bioToggle(id, {{ title: next.trim() }});
+    }}
+    async function bioDelete(id) {{
+      if (!confirm(`Hapus sumber bio #${{id}}?`)) return;
+      const res = await fetch(`/api/bio/resources/${{id}}`, {{ method: 'DELETE' }});
+      if (!res.ok) {{ alert('Gagal hapus: ' + (await res.text())); return; }}
+      location.reload();
+    }}
+    document.getElementById('bioAddForm')?.addEventListener('submit', async (e) => {{
+      e.preventDefault();
+      const f = e.target;
+      const payload = {{
+        title: f.title.value.trim(),
+        source_url: f.source_url.value.trim(),
+        category: f.category.value,
+        dm_keyword: f.dm_keyword.value.trim(),
+        ig_permalink: f.ig_permalink.value.trim(),
+        summary: f.summary.value.trim(),
+      }};
+      const res = await fetch('/api/bio/resources', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify(payload),
+      }});
+      if (!res.ok) {{ alert('Gagal tambah: ' + (await res.text())); return; }}
+      location.reload();
+    }});
   </script>
 </body>
 </html>"""
@@ -311,8 +569,69 @@ def api_publish_job(job_id: int, request: Request, key: str = Query(""), studio_
         except Exception:
             pass
     db.update_job(job_id, status="published", ig_media_id=mid, permalink=permalink)
+    full_job = db.get_job(job_id)
+    if full_job:
+        try:
+            db.upsert_bio_resource_from_job(full_job, cfg.bio_covers_dir, is_published=True)
+        except Exception:
+            pass
     send_telegram_push(cfg, f"🚀 <b>Publish Manual dari Dashboard!</b>\n<b>{escape_html(job['topic'])}</b>\n{permalink}")
     return JSONResponse({"ok": True, "media_id": mid, "permalink": permalink})
+
+
+@app.post("/api/bio/resources")
+async def api_create_bio_resource(request: Request, key: str = Query(""), studio_key: str = Cookie("", alias="studio_key")):
+    if not _check_dashboard_auth(key, request.headers.get("X-Studio-Key", ""), studio_key):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    title = str(body.get("title") or "").strip()
+    source_url = str(body.get("source_url") or "").strip()
+    category = str(body.get("category") or "viral_repo").strip()
+    if category not in _VALID_BIO_CATEGORIES:
+        category = "viral_repo"
+    if not title:
+        raise HTTPException(status_code=400, detail="title is required")
+    if not source_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="source_url must start with http:// or https://")
+    res_id = db.create_manual_bio_resource(
+        title=title,
+        source_url=source_url,
+        category=category,
+        summary=str(body.get("summary") or "").strip(),
+        dm_keyword=str(body.get("dm_keyword") or "").strip(),
+        hashtags=str(body.get("hashtags") or "").strip(),
+        ig_permalink=str(body.get("ig_permalink") or "").strip(),
+        is_pinned=bool(body.get("is_pinned", False)),
+        is_published=bool(body.get("is_published", True)),
+    )
+    return JSONResponse({"ok": True, "id": res_id, "item": db.get_bio_resource(res_id)})
+
+
+@app.patch("/api/bio/resources/{res_id}")
+async def api_update_bio_resource(res_id: int, request: Request, key: str = Query(""), studio_key: str = Cookie("", alias="studio_key")):
+    if not _check_dashboard_auth(key, request.headers.get("X-Studio-Key", ""), studio_key):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid payload")
+    if "source_url" in body and body["source_url"] and not str(body["source_url"]).startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="source_url must start with http:// or https://")
+    if "category" in body and body["category"] not in _VALID_BIO_CATEGORIES:
+        raise HTTPException(status_code=400, detail="Invalid category")
+    ok = db.update_bio_resource(res_id, **body)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    return JSONResponse({"ok": True, "item": db.get_bio_resource(res_id)})
+
+
+@app.delete("/api/bio/resources/{res_id}")
+def api_delete_bio_resource(res_id: int, request: Request, key: str = Query(""), studio_key: str = Cookie("", alias="studio_key")):
+    if not _check_dashboard_auth(key, request.headers.get("X-Studio-Key", ""), studio_key):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    ok = db.delete_bio_resource(res_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    return JSONResponse({"ok": True, "deleted_id": res_id})
 
 
 @app.post("/api/jobs/{job_id}/skip")

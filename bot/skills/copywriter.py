@@ -170,6 +170,8 @@ def _sanitize_director_job(
             dm_reply = f"{dm_reply}\n\n🔗 {source_url}"
     else:
         dm_reply = dm_reply.replace("[LINK]", "").strip()
+    if "link bio" not in dm_reply.lower() and "link di bio" not in dm_reply.lower():
+        dm_reply = f"{dm_reply}\n\n📂 Cari arsip repo & berita AI lainnya di link bio!".strip()
 
     # Instagram official best practice: strictly <= 5 relevant hashtags per post
     raw_tags = raw.get("hashtags") or ["#aitools", "#tipsai", "#developer", "#github", "#teknologi"]

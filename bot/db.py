@@ -1,11 +1,86 @@
 """SQLite state store for jobs, Auto-DM rules, temp media tokens, insights, research, metrics, and cron logs."""
 import json
+import re
+import shutil
 import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
+
+
+CATEGORY_SEARCH_ALIASES: dict[str, str] = {
+    "viral_repo": "repo github open source repository opensource kode code",
+    "breaking_tech": "berita ai tech model update news terbaru",
+    "bug_cve": "bug cve security kerentanan celah exploit",
+    "ai_tool": "ai tool tools produktivitas automation",
+    "dev_workflow": "dev tips workflow developer tutorial",
+}
+
+_URL_RE = re.compile(r"https?://[^\s<>'\"\)\]]+")
+
+
+def _extract_domain(url: str) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.netloc or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        path = (parsed.path or "").strip("/")
+        if host == "github.com" and path:
+            parts = path.split("/")
+            if len(parts) >= 2:
+                return f"{host}/{parts[0]}/{parts[1]}"
+        return host or raw[:48]
+    except Exception:
+        return ""
+
+
+def _build_search_text(
+    title: str = "",
+    summary: str = "",
+    dm_keyword: str = "",
+    source_url: str = "",
+    source_domain: str = "",
+    category: str = "",
+    hashtags: str = "",
+    narration_blob: str = "",
+) -> str:
+    alias = CATEGORY_SEARCH_ALIASES.get(category, "")
+    raw = " ".join([title, summary, dm_keyword, source_url, source_domain, category, alias, hashtags, narration_blob])
+    return re.sub(r"\s+", " ", raw).strip().lower()
+
+
+def _first_http_url(text: str) -> str:
+    for m in _URL_RE.finditer(str(text or "")):
+        candidate = m.group(0).rstrip(".,;:")
+        if "instagram.com/reel/" in candidate.lower():
+            continue
+        return candidate
+    return ""
+
+
+def _clean_summary_from_job(caption: str, first_narration: str) -> str:
+    lines: list[str] = []
+    for raw_line in str(caption or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if line.startswith("#") or "arsip semua link repo" in low or "link di bio" in low or "komen " in low:
+            continue
+        lines.append(line)
+        if len(" ".join(lines)) >= 140 or len(lines) >= 2:
+            break
+    chosen = " ".join(lines).strip() or str(first_narration or "").strip()
+    if len(chosen) > 180:
+        chosen = chosen[:177].rsplit(" ", 1)[0].rstrip(".,;:") + "..."
+    return chosen
 
 
 class StudioDB:
@@ -107,6 +182,37 @@ class StudioDB:
                     category TEXT DEFAULT 'general',
                     lesson_text TEXT NOT NULL,
                     metrics_json TEXT DEFAULT '{}'
+                );
+                CREATE TABLE IF NOT EXISTS bio_resources (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id INTEGER UNIQUE,
+                    title TEXT NOT NULL,
+                    summary TEXT DEFAULT '',
+                    source_url TEXT DEFAULT '',
+                    source_domain TEXT DEFAULT '',
+                    category TEXT DEFAULT 'viral_repo',
+                    dm_keyword TEXT DEFAULT '',
+                    hashtags TEXT DEFAULT '',
+                    search_text TEXT DEFAULT '',
+                    ig_permalink TEXT DEFAULT '',
+                    cover_filename TEXT DEFAULT '',
+                    is_published INTEGER NOT NULL DEFAULT 0,
+                    is_pinned INTEGER NOT NULL DEFAULT 0,
+                    is_hidden INTEGER NOT NULL DEFAULT 0,
+                    click_count INTEGER NOT NULL DEFAULT 0,
+                    published_at REAL DEFAULT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS contact_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    contact_info TEXT NOT NULL,
+                    category TEXT DEFAULT 'Lainnya',
+                    message TEXT NOT NULL,
+                    ip_hash TEXT DEFAULT '',
+                    notified INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL
                 );
                 """
             )
@@ -515,3 +621,392 @@ class StudioDB:
                 d["metrics"] = json.loads(d["metrics_json"])
                 out.append(d)
             return out
+
+    # --- Bio Resource Hub ---
+    def _copy_cover_to_bio(self, job_id: int, cover_path: str, bio_covers_dir: Path) -> str:
+        if not cover_path:
+            return ""
+        src = Path(cover_path)
+        if not src.exists() or not src.is_file():
+            return ""
+        try:
+            bio_covers_dir.mkdir(parents=True, exist_ok=True)
+            ext = src.suffix.lower() if src.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") else ".jpg"
+            fname = f"job_{job_id}{ext}"
+            dst = bio_covers_dir / fname
+            if src.resolve() != dst.resolve():
+                shutil.copy2(src, dst)
+            return fname
+        except Exception:
+            return ""
+
+    def upsert_bio_resource_from_job(
+        self,
+        job: dict[str, Any],
+        bio_covers_dir: Path,
+        is_published: bool | None = None,
+    ) -> int:
+        job_id = int(job["id"])
+        director = job.get("director")
+        if not isinstance(director, dict):
+            raw_dj = job.get("director_json") or "{}"
+            try:
+                director = json.loads(raw_dj)
+            except Exception:
+                director = {}
+
+        title = str(job.get("topic") or director.get("topic") or f"Post #{job_id}").strip()[:180]
+        category = str(job.get("category") or "viral_repo").strip() or "viral_repo"
+        dm_keyword = str(director.get("dmKeyword") or "").strip().upper()[:24]
+        raw_tags = director.get("hashtags") or []
+        hashtags = " ".join(str(t).strip() for t in raw_tags if str(t).strip()) if isinstance(raw_tags, list) else str(raw_tags)
+
+        source_url = str(director.get("sourceUrl") or "").strip()
+        if not source_url.startswith(("http://", "https://")):
+            source_url = _first_http_url(str(director.get("dmReplyText") or "")) or _first_http_url(str(job.get("caption") or ""))
+        source_domain = _extract_domain(source_url)
+
+        scenes = director.get("scenes") if isinstance(director.get("scenes"), list) else []
+        narrations = [str(sc.get("narration") or "").strip() for sc in scenes if isinstance(sc, dict)]
+        narration_blob = " ".join(n for n in narrations if n)
+        first_narration = narrations[0] if narrations else ""
+        summary = _clean_summary_from_job(str(job.get("caption") or director.get("caption") or ""), first_narration)
+        ig_permalink = str(job.get("permalink") or "").strip()
+
+        new_cover = self._copy_cover_to_bio(job_id, str(job.get("cover_path") or ""), bio_covers_dir)
+        search_text = _build_search_text(
+            title=title,
+            summary=summary,
+            dm_keyword=dm_keyword,
+            source_url=source_url,
+            source_domain=source_domain,
+            category=category,
+            hashtags=hashtags,
+            narration_blob=narration_blob,
+        )
+
+        now = time.time()
+        pub_flag = (1 if is_published else 0) if is_published is not None else (1 if job.get("status") == "published" else 0)
+        created_at = float(job.get("created_at") or now)
+        pub_ts = float(job.get("updated_at") or now) if pub_flag else None
+
+        with self._conn() as c:
+            existing = c.execute("SELECT * FROM bio_resources WHERE job_id = ?", (job_id,)).fetchone()
+            if existing:
+                final_pub = 1 if (existing["is_published"] or pub_flag) else 0
+                final_pub_at = existing["published_at"] or pub_ts
+                final_cover = new_cover or str(existing["cover_filename"] or "")
+                final_permalink = ig_permalink or str(existing["ig_permalink"] or "")
+                final_source = source_url or str(existing["source_url"] or "")
+                final_domain = _extract_domain(final_source)
+                final_search = _build_search_text(
+                    title=title,
+                    summary=summary,
+                    dm_keyword=dm_keyword,
+                    source_url=final_source,
+                    source_domain=final_domain,
+                    category=category,
+                    hashtags=hashtags,
+                    narration_blob=narration_blob,
+                )
+                c.execute(
+                    """
+                    UPDATE bio_resources
+                    SET title = ?, summary = ?, source_url = ?, source_domain = ?, category = ?,
+                        dm_keyword = ?, hashtags = ?, search_text = ?, ig_permalink = ?,
+                        cover_filename = ?, is_published = ?, published_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        title,
+                        summary,
+                        final_source,
+                        final_domain,
+                        category,
+                        dm_keyword,
+                        hashtags,
+                        final_search,
+                        final_permalink,
+                        final_cover,
+                        final_pub,
+                        final_pub_at,
+                        now,
+                        int(existing["id"]),
+                    ),
+                )
+                return int(existing["id"])
+
+            cur = c.execute(
+                """
+                INSERT INTO bio_resources (
+                    job_id, title, summary, source_url, source_domain, category,
+                    dm_keyword, hashtags, search_text, ig_permalink, cover_filename,
+                    is_published, is_pinned, is_hidden, click_count, published_at,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    title,
+                    summary,
+                    source_url,
+                    source_domain,
+                    category,
+                    dm_keyword,
+                    hashtags,
+                    search_text,
+                    ig_permalink,
+                    new_cover,
+                    pub_flag,
+                    pub_ts,
+                    created_at,
+                    now,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def create_manual_bio_resource(
+        self,
+        title: str,
+        source_url: str,
+        category: str = "viral_repo",
+        summary: str = "",
+        dm_keyword: str = "",
+        hashtags: str = "",
+        ig_permalink: str = "",
+        is_pinned: bool = False,
+        is_published: bool = True,
+        published_at: float | None = None,
+    ) -> int:
+        now = time.time()
+        clean_url = str(source_url or "").strip()
+        clean_domain = _extract_domain(clean_url)
+        clean_kw = str(dm_keyword or "").strip().upper()[:24]
+        clean_cat = str(category or "viral_repo").strip() or "viral_repo"
+        clean_title = str(title or "").strip()[:180]
+        clean_summary = str(summary or "").strip()[:400]
+        clean_tags = str(hashtags or "").strip()[:240]
+        clean_perm = str(ig_permalink or "").strip()
+        search_text = _build_search_text(
+            title=clean_title,
+            summary=clean_summary,
+            dm_keyword=clean_kw,
+            source_url=clean_url,
+            source_domain=clean_domain,
+            category=clean_cat,
+            hashtags=clean_tags,
+        )
+        pub_flag = 1 if is_published else 0
+        pub_ts = (published_at if published_at is not None else now) if pub_flag else None
+        with self._conn() as c:
+            cur = c.execute(
+                """
+                INSERT INTO bio_resources (
+                    job_id, title, summary, source_url, source_domain, category,
+                    dm_keyword, hashtags, search_text, ig_permalink, cover_filename,
+                    is_published, is_pinned, is_hidden, click_count, published_at,
+                    created_at, updated_at
+                ) VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 0, 0, ?, ?, ?)
+                """,
+                (
+                    clean_title,
+                    clean_summary,
+                    clean_url,
+                    clean_domain,
+                    clean_cat,
+                    clean_kw,
+                    clean_tags,
+                    search_text,
+                    clean_perm,
+                    pub_flag,
+                    1 if is_pinned else 0,
+                    pub_ts,
+                    now,
+                    now,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def get_bio_resource(self, res_id: int) -> dict[str, Any] | None:
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM bio_resources WHERE id = ?", (int(res_id),)).fetchone()
+            return dict(row) if row else None
+
+    def update_bio_resource(self, res_id: int, **fields: Any) -> bool:
+        allowed = {
+            "title",
+            "summary",
+            "source_url",
+            "category",
+            "dm_keyword",
+            "hashtags",
+            "ig_permalink",
+            "cover_filename",
+            "is_published",
+            "is_pinned",
+            "is_hidden",
+        }
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return False
+        existing = self.get_bio_resource(res_id)
+        if not existing:
+            return False
+
+        merged = {**existing, **updates}
+        if "dm_keyword" in updates:
+            merged["dm_keyword"] = str(updates["dm_keyword"] or "").strip().upper()[:24]
+            updates["dm_keyword"] = merged["dm_keyword"]
+        if "source_url" in updates:
+            merged["source_url"] = str(updates["source_url"] or "").strip()
+            updates["source_url"] = merged["source_url"]
+            updates["source_domain"] = _extract_domain(merged["source_url"])
+            merged["source_domain"] = updates["source_domain"]
+        if any(k in updates for k in ("title", "summary", "source_url", "category", "dm_keyword", "hashtags")):
+            # Preserve existing narration tokens by keeping previous search_text appended when updating from UI
+            updates["search_text"] = _build_search_text(
+                title=str(merged.get("title") or ""),
+                summary=str(merged.get("summary") or ""),
+                dm_keyword=str(merged.get("dm_keyword") or ""),
+                source_url=str(merged.get("source_url") or ""),
+                source_domain=str(merged.get("source_domain") or ""),
+                category=str(merged.get("category") or ""),
+                hashtags=str(merged.get("hashtags") or ""),
+                narration_blob=str(existing.get("search_text") or ""),
+            )
+        for bf in ("is_published", "is_pinned", "is_hidden"):
+            if bf in updates:
+                updates[bf] = 1 if updates[bf] else 0
+        if updates.get("is_published") == 1 and not existing.get("published_at"):
+            updates["published_at"] = time.time()
+        updates["updated_at"] = time.time()
+
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        vals = list(updates.values()) + [int(res_id)]
+        with self._conn() as c:
+            cur = c.execute(f"UPDATE bio_resources SET {cols} WHERE id = ?", vals)
+            return cur.rowcount > 0
+
+    def delete_bio_resource(self, res_id: int) -> bool:
+        with self._conn() as c:
+            cur = c.execute("DELETE FROM bio_resources WHERE id = ?", (int(res_id),))
+            return cur.rowcount > 0
+
+    def list_bio_resources(
+        self,
+        include_hidden: bool = False,
+        include_unpublished: bool = False,
+        category: str = "",
+        query: str = "",
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if not include_hidden:
+            clauses.append("is_hidden = 0")
+        if not include_unpublished:
+            clauses.append("is_published = 1")
+        cat = str(category or "").strip()
+        if cat and cat != "all":
+            clauses.append("category = ?")
+            params.append(cat)
+        tokens = [t.strip().lower() for t in re.split(r"\s+", str(query or "").strip()) if t.strip()]
+        for tok in tokens[:8]:
+            clauses.append("search_text LIKE ?")
+            params.append(f"%{tok}%")
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(500, int(limit))))
+        with self._conn() as c:
+            rows = c.execute(
+                f"""
+                SELECT * FROM bio_resources
+                {where_sql}
+                ORDER BY is_pinned DESC, COALESCE(published_at, created_at) DESC, id DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def increment_bio_click(self, res_id: int) -> str | None:
+        with self._conn() as c:
+            row = c.execute("SELECT source_url FROM bio_resources WHERE id = ?", (int(res_id),)).fetchone()
+            if not row:
+                return None
+            url = str(row["source_url"] or "").strip()
+            if not url.startswith(("http://", "https://")):
+                return None
+            c.execute("UPDATE bio_resources SET click_count = click_count + 1 WHERE id = ?", (int(res_id),))
+            return url
+
+    def backfill_bio_resources(self, bio_covers_dir: Path, seed_first_reel: bool = True) -> dict[str, int]:
+        synced = 0
+        seeded = 0
+        with self._conn() as c:
+            jobs = [dict(r) for r in c.execute("SELECT * FROM jobs ORDER BY id ASC").fetchall()]
+        for j in jobs:
+            try:
+                self.upsert_bio_resource_from_job(j, bio_covers_dir)
+                synced += 1
+            except Exception:
+                pass
+
+        if seed_first_reel:
+            first_permalink = "https://www.instagram.com/reel/DhcZXb2A011/"
+            first_url = "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill"
+            with self._conn() as c:
+                exists = c.execute(
+                    "SELECT id FROM bio_resources WHERE ig_permalink = ? OR source_url = ? LIMIT 1",
+                    (first_permalink, first_url),
+                ).fetchone()
+            if not exists:
+                # Place Reel #1 slightly earlier than subsequent VPS jobs if any exist
+                earliest_ts = min((float(j.get("created_at") or time.time()) for j in jobs), default=time.time()) - 3600.0
+                self.create_manual_bio_resource(
+                    title="UI/UX Pro Max Skill — Design System AI 173K+ Stars",
+                    summary="Skill open-source GitHub dengan 50+ style UI, 190+ palet warna, font pairing, dan panduan UX siap pakai untuk AI coding agent.",
+                    source_url=first_url,
+                    category="viral_repo",
+                    dm_keyword="SKILL",
+                    hashtags="#github #aitools #uiux #opensource #developer",
+                    ig_permalink=first_permalink,
+                    is_pinned=False,
+                    is_published=True,
+                    published_at=earliest_ts,
+                )
+                seeded = 1
+        return {"synced": synced, "seeded": seeded}
+
+    # --- Contact Messages ---
+    def save_contact_message(
+        self,
+        name: str,
+        contact_info: str,
+        category: str,
+        message: str,
+        ip_hash: str = "",
+        notified: bool = False,
+    ) -> int:
+        with self._conn() as c:
+            cur = c.execute(
+                """
+                INSERT INTO contact_messages (name, contact_info, category, message, ip_hash, notified, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    name.strip()[:80],
+                    contact_info.strip()[:120],
+                    category.strip()[:60],
+                    message.strip()[:1200],
+                    ip_hash[:64],
+                    1 if notified else 0,
+                    time.time(),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def list_contact_messages(self, limit: int = 30) -> list[dict[str, Any]]:
+        with self._conn() as c:
+            rows = c.execute("SELECT * FROM contact_messages ORDER BY id DESC LIMIT ?", (max(1, min(200, int(limit))),)).fetchall()
+            return [dict(r) for r in rows]

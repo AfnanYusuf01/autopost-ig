@@ -62,8 +62,10 @@ def _format_wib(ts: float | None, tz_name: str) -> str:
 
 def _build_full_caption(dj: dict[str, Any]) -> str:
     cap = (dj.get("caption") or "").strip()
+    low = cap.lower()
+    bio_line = "\n\n🔗 Arsip semua link repo & sumber: cek link di bio!" if ("link di bio" not in low and "link bio" not in low) else ""
     tags = " ".join((dj.get("hashtags") or [])[:5])
-    return f"{cap}\n\n{tags}".strip()[:2200]
+    return f"{cap}{bio_line}\n\n{tags}".strip()[:2200]
 
 
 def _dashboard_url(cfg: Config) -> str:
@@ -299,6 +301,12 @@ def _render_and_schedule_pitch(
         scheduled_at=slot_ts if cfg.auto_publish_mode == "auto" else None,
         notes=note,
     )
+    full_job = db.get_job(job_id)
+    if full_job:
+        try:
+            db.upsert_bio_resource_from_job(full_job, cfg.bio_covers_dir, is_published=False)
+        except Exception:
+            pass
     return {
         "job_id": job_id,
         "topic": dj["topic"],
@@ -362,6 +370,12 @@ def publish_due_scheduled_jobs(cfg: Config, db: StudioDB) -> dict[str, Any]:
             except Exception:
                 pass
         db.update_job(job["id"], status="published", ig_media_id=mid, permalink=permalink)
+        full_job = db.get_job(job["id"])
+        if full_job:
+            try:
+                db.upsert_bio_resource_from_job(full_job, cfg.bio_covers_dir, is_published=True)
+            except Exception:
+                pass
         send_telegram_push(
             cfg,
             f"🚀 <b>Reel Tayang Otomatis!</b>\n"

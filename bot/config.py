@@ -31,6 +31,23 @@ def _resolve_agy_bin(raw: str) -> str:
     return raw
 
 
+def _resolve_chromium(raw: str) -> str:
+    val = raw.strip()
+    if val:
+        return val
+    for candidate in ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"):
+        if Path(candidate).exists():
+            return candidate
+    return ""
+
+
+def _parse_bool(raw: str, default: bool = False) -> bool:
+    val = raw.strip().lower()
+    if not val:
+        return default
+    return val in ("1", "true", "yes", "on")
+
+
 @dataclass(frozen=True)
 class Config:
     root: Path = STUDIO_ROOT
@@ -53,18 +70,37 @@ class Config:
     brand_handle: str = os.getenv("BRAND_HANDLE", "@devtips.ai").strip()
     brand_niche: str = os.getenv(
         "BRAND_NICHE",
-        "AI tools, repo GitHub viral, teknologi, dan produktivitas developer",
+        "AI tools, repo GitHub viral, teknologi, model AI terbaru, bug/CVE internasional, dan produktivitas developer",
     ).strip()
 
-    # Telegram
+    # Telegram interactive bot (optional, polling)
     telegram_bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     admin_telegram_id: int = int(os.getenv("ADMIN_TELEGRAM_ID", "0") or "0")
     daily_digest_time: str = os.getenv("DAILY_DIGEST_TIME", "").strip()
 
+    # Push-only Telegram notifications (zero polling conflict with other bots!)
+    notify_telegram_bot_token: str = (
+        os.getenv("NOTIFY_TELEGRAM_BOT_TOKEN", "").strip() or os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    )
+    notify_telegram_chat_id: str = (
+        os.getenv("NOTIFY_TELEGRAM_CHAT_ID", "").strip() or os.getenv("ADMIN_TELEGRAM_ID", "").strip()
+    )
+
+    # Autonomous 90-day Growth Autopilot
+    timezone: str = os.getenv("TZ", "Asia/Jakarta").strip() or "Asia/Jakarta"
+    daily_min_posts: int = int(os.getenv("DAILY_MIN_POSTS", "1") or "1")
+    daily_max_posts: int = int(os.getenv("DAILY_MAX_POSTS", "2") or "2")
+    auto_publish_mode: str = os.getenv("AUTO_PUBLISH_MODE", "auto").strip().lower() or "auto"
+    publish_slots_wib: str = os.getenv("PUBLISH_SLOTS_WIB", "12:00,19:00").strip() or "12:00,19:00"
+    auto_dm_poll_enabled: bool = _parse_bool(os.getenv("AUTO_DM_POLL_ENABLED", "true"), True)
+
+    # Web Dashboard auth token
+    dashboard_token: str = os.getenv("DASHBOARD_TOKEN", "").strip()
+
     # Remotion rendering
     remotion_gl: str = os.getenv("REMOTION_GL", "swangle").strip()
-    remotion_concurrency: int = int(os.getenv("REMOTION_CONCURRENCY", "2") or "2")
-    chromium_executable: str = os.getenv("CHROMIUM_EXECUTABLE", "/usr/bin/chromium").strip()
+    remotion_concurrency: int = int(os.getenv("REMOTION_CONCURRENCY", "1") or "1")
+    chromium_executable: str = _resolve_chromium(os.getenv("CHROMIUM_EXECUTABLE", ""))
 
     # Instagram dual-driver
     ig_driver: str = os.getenv("IG_DRIVER", "graph_api").strip().lower()

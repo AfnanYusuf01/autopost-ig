@@ -126,11 +126,74 @@ class GraphApiDriver(InstagramDriver):
         media = self._req(
             "GET",
             f"{GRAPH_API_BASE}/{self.cfg.ig_user_id}/media",
-            {"fields": "id,caption,like_count,comments_count,timestamp,permalink", "limit": "5", "access_token": self.cfg.ig_access_token},
+            {
+                "fields": "id,caption,like_count,comments_count,media_type,media_product_type,timestamp,permalink",
+                "limit": "10",
+                "access_token": self.cfg.ig_access_token,
+            },
         )
-        summary = {"username": prof.get("username"), "followers": prof.get("followers_count", 0), "media_count": prof.get("media_count", 0), "recent_posts": media.get("data", [])}
-        self.db.save_insights(int(summary["followers"] or 0), 0, summary)
+        posts = media.get("data", [])
+        insights_available = False
+        total_views = 0
+        total_reach = 0
+        for p in posts:
+            mid = str(p.get("id", ""))
+            if not mid:
+                continue
+            ins = self.fetch_media_insights_optional(mid)
+            p["insights"] = ins
+            if ins.get("available"):
+                insights_available = True
+                total_views += int(ins.get("views") or 0)
+                total_reach += int(ins.get("reach") or 0)
+
+        summary = {
+            "username": prof.get("username"),
+            "followers": int(prof.get("followers_count", 0) or 0),
+            "media_count": int(prof.get("media_count", 0) or 0),
+            "insights_available": insights_available,
+            "total_views_recent": total_views if insights_available else None,
+            "total_reach_recent": total_reach if insights_available else None,
+            "recent_posts": posts,
+        }
+        self.db.save_insights(summary["followers"], total_reach, summary)
         return summary
+
+    def fetch_media_insights_optional(self, media_id: str) -> dict[str, Any]:
+        """Try fetching per-media insights; degrade gracefully if instagram_manage_insights is missing."""
+        self._require_creds()
+        try:
+            res = self._req(
+                "GET",
+                f"{GRAPH_API_BASE}/{media_id}/insights",
+                {
+                    "metric": "views,reach,saved,shares,total_interactions",
+                    "access_token": self.cfg.ig_access_token,
+                },
+            )
+            out: dict[str, Any] = {"available": True}
+            for item in res.get("data", []):
+                name = item.get("name")
+                vals = item.get("values") or []
+                if name and vals:
+                    out[name] = vals[0].get("value")
+            return out
+        except Exception as e:
+            return {"available": False, "reason": str(e)[:140]}
+
+    def fetch_media_comments(self, media_id: str, limit: int = 25) -> list[dict[str, Any]]:
+        """Poll recent comments on a Reel/post for reliable Auto-DM without relying on Meta webhook push."""
+        self._require_creds()
+        res = self._req(
+            "GET",
+            f"{GRAPH_API_BASE}/{media_id}/comments",
+            {
+                "fields": "id,text,username,timestamp",
+                "limit": str(limit),
+                "access_token": self.cfg.ig_access_token,
+            },
+        )
+        return list(res.get("data", []))
 
     def reply_comment(self, comment_id: str, text: str) -> dict[str, Any]:
         self._require_creds()

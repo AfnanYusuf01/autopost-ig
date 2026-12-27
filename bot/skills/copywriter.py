@@ -1,9 +1,9 @@
 """
 Skill 2: Copywriting & Creative Director Skill
 Turns a topic + verified facts into a validated `DirectorJob` JSON with viral Indonesian script,
-smart visual style choice, varied card archetypes, highlight words, caption, hashtags, and Auto-DM keyword.
+3-hook internal competition, smart visual style rotation, real source_url in Auto-DM, and clean TTS phrasing.
 """
-import json
+import re
 from typing import Any
 
 from bot.config import Config
@@ -23,10 +23,29 @@ VALID_CARDS = (
 VALID_PIPS = ("hook-square", "pip-right", "pip-left", "none", "outro-full")
 
 
-def _sanitize_director_job(raw: dict[str, Any], cfg: Config, preferred_style: str) -> dict[str, Any]:
+def _clean_narration_for_tts(text: str, brand_handle: str) -> str:
+    s = str(text or "").strip()
+    spoken_brand = brand_handle.lstrip("@").replace("_", " ").replace(".", " ").strip()
+    if brand_handle and brand_handle in s:
+        s = s.replace(brand_handle, spoken_brand)
+    s = s.replace("@", "")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _sanitize_director_job(
+    raw: dict[str, Any],
+    cfg: Config,
+    preferred_style: str,
+    source_url: str = "",
+    avoid_style: str | None = None,
+) -> dict[str, Any]:
     style = preferred_style if preferred_style in VALID_STYLES else str(raw.get("style", "saas_editorial"))
     if style not in VALID_STYLES:
         style = "saas_editorial"
+    # Smart style rotation when auto
+    if preferred_style not in VALID_STYLES and avoid_style in VALID_STYLES and style == avoid_style:
+        rotation = [s for s in VALID_STYLES if s != avoid_style]
+        style = rotation[0]
 
     scenes_in = raw.get("scenes") or []
     scenes_out = []
@@ -42,18 +61,19 @@ def _sanitize_director_job(raw: dict[str, Any], cfg: Config, preferred_style: st
             pip = "pip-right"
         if idx == 1:
             pip = "hook-square"
-        narration = str(sc.get("narration", "")).strip()
+        narration = _clean_narration_for_tts(sc.get("narration", ""), cfg.brand_handle)
         if not narration:
             continue
+        is_outro = card_type == "outro_cta"
         scenes_out.append(
             {
                 "id": f"s{len(scenes_out) + 1}",
-                "mode": mode,
-                "pip": pip,
-                "eyebrow": sc.get("eyebrow") or None,
-                "serifLead": sc.get("serifLead") or None,
-                "headline": sc.get("headline") or None,
-                "subPill": sc.get("subPill") or None,
+                "mode": "dark" if is_outro else mode,
+                "pip": "outro-full" if is_outro else pip,
+                "eyebrow": None if is_outro else (sc.get("eyebrow") or None),
+                "serifLead": None if is_outro else (sc.get("serifLead") or None),
+                "headline": None if is_outro else (sc.get("headline") or None),
+                "subPill": None if is_outro else (sc.get("subPill") or None),
                 "narration": narration,
                 "voiceStyle": str(sc.get("voiceStyle", "warm, confident young Indonesian male creator, neutral Jakarta accent")),
                 "highlights": [str(h) for h in (sc.get("highlights") or []) if str(h).strip()][:6],
@@ -62,11 +82,14 @@ def _sanitize_director_job(raw: dict[str, Any], cfg: Config, preferred_style: st
             }
         )
 
-    # Ensure last scene is outro_cta
+    dm_kw = str(raw.get("dmKeyword", "INFO")).upper().replace(" ", "")
+    dm_kw = re.sub(r"[^A-Z0-9_]", "", dm_kw)[:16] or "INFO"
+
+    # Ensure last scene is outro_cta with clean empty header fields
     if scenes_out:
         last = scenes_out[-1]
         if last["cardType"] != "outro_cta":
-            kw = str(raw.get("dmKeyword", "INFO")).upper().strip() or "INFO"
+            spoken_brand = cfg.brand_handle.lstrip("@").replace("_", " ").replace(".", " ").strip()
             scenes_out.append(
                 {
                     "id": f"s{len(scenes_out) + 1}",
@@ -76,12 +99,12 @@ def _sanitize_director_job(raw: dict[str, Any], cfg: Config, preferred_style: st
                     "serifLead": None,
                     "headline": None,
                     "subPill": None,
-                    "narration": f"Mau info dan link lengkapnya? Komen {kw}, nanti aku kirim langsung ke DM kamu. Jangan lupa ikuti ya!",
+                    "narration": f"Mau info dan link lengkapnya? Komen {dm_kw}, nanti langsung aku kirim ke DM kamu. Jangan lupa ikuti {spoken_brand} ya!",
                     "voiceStyle": "warm, smiling, inviting young Indonesian male tech creator wrapping up directly to camera",
-                    "highlights": [kw],
+                    "highlights": [dm_kw],
                     "cardType": "outro_cta",
                     "cardData": {
-                        "keyword": kw,
+                        "keyword": dm_kw,
                         "dmSentText": "Link lengkap terkirim ke DM ✓",
                         "followLabel": f"+ Ikuti {cfg.brand_handle}",
                     },
@@ -90,8 +113,20 @@ def _sanitize_director_job(raw: dict[str, Any], cfg: Config, preferred_style: st
         else:
             last["pip"] = "outro-full"
             last["mode"] = "dark"
+            last["eyebrow"] = None
+            last["serifLead"] = None
+            last["headline"] = None
+            last["subPill"] = None
 
-    dm_kw = str(raw.get("dmKeyword", "INFO")).upper().replace(" ", "")[:16] or "INFO"
+    dm_reply = str(raw.get("dmReplyText", f"Halo! Ini link & info yang kamu minta ya: {source_url or ''}")).strip()
+    if source_url:
+        if "[LINK]" in dm_reply:
+            dm_reply = dm_reply.replace("[LINK]", source_url)
+        elif source_url not in dm_reply:
+            dm_reply = f"{dm_reply}\n\n🔗 {source_url}"
+    else:
+        dm_reply = dm_reply.replace("[LINK]", "").strip()
+
     hashtags = [str(h) if str(h).startswith("#") else f"#{h}" for h in (raw.get("hashtags") or ["#aitools", "#tipsai", "#developer"])][:8]
 
     return {
@@ -101,7 +136,8 @@ def _sanitize_director_job(raw: dict[str, Any], cfg: Config, preferred_style: st
         "caption": str(raw.get("caption", "")).strip(),
         "hashtags": hashtags,
         "dmKeyword": dm_kw,
-        "dmReplyText": str(raw.get("dmReplyText", f"Halo! Ini info & link yang kamu minta ya 🚀")).strip(),
+        "dmReplyText": dm_reply,
+        "sourceUrl": source_url,
         "scenes": scenes_out,
     }
 
@@ -112,36 +148,56 @@ def generate_director_job(
     verified_facts: list[str] | None = None,
     preferred_style: str = "auto",
     scene_count: int = 7,
+    category: str = "viral_repo",
+    source_url: str = "",
+    growth_lessons: list[str] | None = None,
+    avoid_style: str | None = None,
 ) -> dict[str, Any]:
     style_hint = (
-        f"WAJIB gunakan style: \"{preferred_style}\"."
+        f'WAJIB gunakan style: "{preferred_style}".'
         if preferred_style in VALID_STYLES
-        else "Pilih style paling cocok secara kreatif: \"saas_editorial\" (tools AI/SaaS/repo populer), \"neo_brutalist\" (bisnis/strategi/edukasi/keuangan), atau \"dark_terminal\" (coding/VPS/Docker/benchmark dev)."
+        else (
+            'Pilih style paling cocok secara kreatif: "saas_editorial" (tools AI/SaaS/repo populer), '
+            '"neo_brutalist" (bisnis/strategi/edukasi/keuangan/berita besar), atau "dark_terminal" (coding/VPS/Docker/bug/CVE/benchmark dev).'
+            + (f' Usahakan jangan sama dengan "{avoid_style}" agar tampilan feed bervariasi.' if avoid_style in VALID_STYLES else "")
+        )
     )
 
     facts_block = "\n".join(f"- {f}" for f in (verified_facts or [])) or "- Gunakan hanya pengetahuan umum yang akurat, jangan mengarang angka statistik spesifik."
+    lessons_block = "\n".join(f"- {l}" for l in (growth_lessons or [])) or "- Fokus retensi 3 detik pertama, saves & shares."
+    url_hint = f"SOURCE URL RESMI (masukkan langsung ke dmReplyText, JANGAN pakai [LINK]): {source_url}" if source_url else "Sertakan pesan DM ramah."
 
-    prompt = f"""Kamu adalah Creative Director & Scriptwriter Instagram Reels Indonesia terbaik.
-Buat naskah video vertikal 9:16 ber-retensi tinggi (~50–70 detik, tepat {scene_count} adegan) dalam Bahasa Indonesia santai gaya kreator Jakarta (seperti @ridho.kreator — tajam, padat, tanpa basa-basi "halo guys").
+    prompt = f"""Kamu adalah Creative Director & Viral Scriptwriter Instagram Reels Indonesia terbaik (target pertumbuhan akun viral dalam 90 hari).
+Buat naskah video vertikal 9:16 ber-retensi tinggi (~50–65 detik, tepat {scene_count} adegan) dalam Bahasa Indonesia santai, tajam, konsisten memakai sapaan "aku/kamu" (JANGAN campur "gue/lu" dan "aku/kamu", JANGAN pakai simbol "@" di dalam `narration` agar suara TTS natural).
 
+KATEGORI: {category}
 TOPIK: {topic}
 BRAND HANDLE: {cfg.brand_handle}
 {style_hint}
+{url_hint}
+
 FAKTA TERVERIFIKASI:
 {facts_block}
 
+PELAJARAN GROWTH EVALUATOR:
+{lessons_block}
+
+PROSES INTERNAL SEBELUM MENULIS:
+1. Buat 3 kandidat hook 0-3 detik (pattern interrupt / angka spesifik / curiosity gap).
+2. Pilih 1 hook TERKUAT untuk adegan `s1`.
+
 ATURAN STRUKTUR:
-- Adegan 1: hook kuat 0-3 detik, pip="hook-square", cardType="vs_compare" atau "big_metric", serifLead italic + headline kapital maks 3 kata.
+- Adegan 1: hook terkuat 0-3 detik, pip="hook-square", cardType="vs_compare" atau "big_metric", serifLead italic + headline kapital maks 3 kata.
 - Adegan tengah: variasi bergantian mode "light" dan "dark" (kecuali dark_terminal semua dark) serta variasikan cardType dari daftar berikut:
   1. "vs_compare": {{"left":{{"icon":"💳","title":"...","badge":"..."}},"right":{{"icon":"⚡","title":"...","badge":"..."}}}}
-  2. "list_checklist": {{"title":"...","items":[{{"icon":"✅","label":"...","sub":"...","badge":"..."}}],"ctaPill":"..."}} (maks 4-5 item)
+  2. "list_checklist": {{"title":"...","items":[{{"icon":"✅","label":"...","sub":"...","badge":"..."}}],"ctaPill":"..."}} (maks 4 item)
   3. "flow_nodes": {{"hub":"...","nodes":[{{"icon":"...","label":"...","sub":"..."}}]}} (tepat 3 node)
   4. "click_steps": {{"title":"...","steps":[{{"title":"...","sub":"..."}}]}} (tepat 3 step, narasi WAJIB menyebut kata "klik" 3 kali!)
-  5. "bar_leaderboard": {{"title":"...","rows":[{{"label":"...","value":"...","pct":85}}]}} (maks 5 baris)
-  6. "code_or_quote": {{"title":"terminal.sh","lines":["$ cmd 1","output 2"]}} (maks 4 baris)
+  5. "bar_leaderboard": {{"title":"...","rows":[{{"label":"...","value":"...","pct":85}}]}} (maks 4 baris)
+  6. "code_or_quote": {{"title":"terminal.sh","lines":["$ cmd 1","output 2"]}} (maks 4 baris valid)
   7. "big_metric": {{"value":"100%","caption":"..."}}
-- Adegan terakhir: pip="outro-full", mode="dark", cardType="outro_cta", cardData={{"keyword":"1_KATA_KAPITAL","dmSentText":"... ✓","followLabel":"+ Ikuti {cfg.brand_handle}"}}.
-- Tiap adegan "narration" 1-2 kalimat singkat yang enak diucapkan (total semua adegan 135-185 kata).
+- Adegan terakhir: pip="outro-full", mode="dark", eyebrow=null, serifLead=null, headline=null, subPill=null, cardType="outro_cta", cardData={{"keyword":"1_KATA_KAPITAL","dmSentText":"... ✓","followLabel":"+ Ikuti {cfg.brand_handle}"}}.
+- Tiap adegan "narration" 1-2 kalimat singkat yang enak diucapkan (total semua adegan 130-175 kata).
 - "highlights": 1 frasa kunci (1-3 kata persis ada di narration) untuk diberi kotak highlight!
 
 Kembalikan HANYA JSON object valid:
@@ -149,8 +205,8 @@ Kembalikan HANYA JSON object valid:
   "topic": "{topic}",
   "style": "saas_editorial",
   "dmKeyword": "KATAKUNCI",
-  "dmReplyText": "pesan DM ramah lengkap dengan placeholder [LINK]",
-  "caption": "caption Instagram menarik siap post",
+  "dmReplyText": "pesan DM ramah lengkap dengan link asli (tanpa placeholder [LINK])",
+  "caption": "caption Instagram menarik siap post + ajakan komen keyword",
   "hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "scenes": [ ... ]
 }}"""
@@ -161,7 +217,7 @@ Kembalikan HANYA JSON object valid:
             raw = parse_json_loose(call_agy_text(cfg, prompt))
             if not isinstance(raw, dict):
                 raise RuntimeError("Copywriter output is not a JSON object")
-            return _sanitize_director_job(raw, cfg, preferred_style)
+            return _sanitize_director_job(raw, cfg, preferred_style, source_url=source_url, avoid_style=avoid_style)
         except Exception as exc:
             last_err = exc
     raise RuntimeError(f"Copywriter JSON parse gagal: {last_err}")

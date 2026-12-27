@@ -1,23 +1,14 @@
 ---
 name: research-skill
-description: Riset topik viral nyata dari GitHub Trending, Hacker News, GitHub Search API, dan riwayat Insights Instagram akun sendiri sebelum membuat naskah Reels.
+description: Deep daily multi-source trend research (GitHub Trending daily/weekly, GitHub Search, Google News AI/bugs RSS, tech RSS, Hacker News, Reddit, CISA KEV) with anti-duplicate filtering and growth memory.
 ---
 
 # Research Skill (`bot/skills/research.py`)
 
-## Tugas Utama
-Menghasilkan 4 ide konten Reels Indonesia berbasis **fakta terverifikasi** (bukan karangan AI), dengan mempertimbangkan topik/gaya yang paling tinggi *saves* & *shares* di akun Instagram.
+Gathers verified live signals without requiring any paid API keys:
+1. **Mandatory Viral GitHub Repos:** Daily & weekly GitHub Trending + recent high-star AI/dev repos.
+2. **Breaking AI & Tech News:** Google News RSS for Gemini/Claude/Antigravity/OpenAI updates, quota resets, model releases, outages + TechCrunch AI, The Verge AI, Ars Technica, OpenAI RSS.
+3. **Developer Pulse:** Hacker News Top Stories + Reddit (`r/LocalLLaMA`, `r/MachineLearning`, `r/programming`).
+4. **International Critical Bugs / CVEs:** CISA Known Exploited Vulnerabilities JSON catalog.
 
-## Sumber Data Langsung (Gratis, Tanpa API Berbayar)
-1. **GitHub Trending** (`github.com/trending`) — repo viral hari ini, bahasa, deskripsi, *stars today*, total *stars*.
-2. **GitHub Search API** — dipakai otomatis saat user memberi topik spesifik (contoh: `/riset AI agent`).
-3. **Hacker News Top Stories** — tren teknologi/bisnis/startup yang sedang ramai dibahas developer global.
-4. **SQLite Insights History** — metrik akun sendiri (jika sudah terhubung IG) sebagai *feedback loop* topik.
-
-## Format Output
-Daftar 4 pitch JSON:
-- `title`: judul singkat memancing penasaran
-- `hook`: kalimat pembuka 0–3 detik
-- `angle`: sudut bahasan yang relevan untuk audiens Indonesia
-- `recommended_style`: `saas_editorial` | `neo_brutalist` | `dark_terminal`
-- `verified_facts`: list fakta/angka/nama repo nyata
+Feeds anti-duplicate history (21 days) and `growth_lessons` into `agy` to produce `mandatory_repo_pitch`, `breaking_tech_pitch` (with `impact_score` 0–100), and 2 backup pitches.

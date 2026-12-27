@@ -5,6 +5,8 @@ data/ig_session.json
 data/bin/
 data/first_*.json
 data/agy_draft.json
+data/growth_memory.json
+data/logs/
 data/public_media/*
 !data/public_media/.gitkeep
 out/*

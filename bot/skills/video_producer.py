@@ -1,6 +1,6 @@
 """
 Skill 3b: Video Producer Skill
-Builds audio + timing -> writes renderer/src/data/render_job.json -> executes Remotion CLI -> validates MP4.
+Builds audio + timing -> writes renderer/src/data/render_job.json -> executes Remotion CLI -> validates MP4 & audio levels.
 """
 import json
 import re
@@ -17,9 +17,51 @@ def _slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")[:36] or "reel"
 
 
+def qa_check_mp4(mp4_path: Path) -> dict[str, Any]:
+    """Run ffprobe + ffmpeg volumedetect QA on rendered MP4."""
+    meta = probe_mp4(mp4_path)
+    mean_db = None
+    max_db = None
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-i", str(mp4_path), "-af", "volumedetect", "-f", "null", "-"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        m_mean = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", proc.stderr or "")
+        m_max = re.search(r"max_volume:\s*([-\d.]+)\s*dB", proc.stderr or "")
+        if m_mean:
+            mean_db = float(m_mean.group(1))
+        if m_max:
+            max_db = float(m_max.group(1))
+    except Exception:
+        pass
+
+    ok = (
+        meta.get("width") == 1080
+        and meta.get("height") == 1920
+        and float(meta.get("duration_s") or 0) >= 15.0
+        and (mean_db is None or (-24.0 <= mean_db <= -10.0))
+    )
+    return {**meta, "mean_volume_db": mean_db, "max_volume_db": max_db, "qa_ok": ok}
+
+
 def probe_mp4(mp4_path: Path) -> dict[str, Any]:
     out = subprocess.check_output(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration,size", "-show_entries", "stream=codec_name,width,height,r_frame_rate", "-of", "json", str(mp4_path)],
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration,size",
+            "-show_entries",
+            "stream=codec_name,width,height,r_frame_rate",
+            "-of",
+            "json",
+            str(mp4_path),
+        ],
         text=True,
     )
     info = json.loads(out)
@@ -40,7 +82,25 @@ def make_telegram_preview(mp4_path: Path) -> Path:
         return mp4_path
     preview = mp4_path.with_name(f"{mp4_path.stem}_tg720.mp4")
     subprocess.run(
-        ["ffmpeg", "-y", "-i", str(mp4_path), "-vf", "scale=720:-2", "-c:v", "libx264", "-crf", "24", "-preset", "veryfast", "-c:a", "aac", "-b:a", "128k", str(preview)],
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(mp4_path),
+            "-vf",
+            "scale=720:-2",
+            "-c:v",
+            "libx264",
+            "-crf",
+            "24",
+            "-preset",
+            "veryfast",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(preview),
+        ],
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -60,21 +120,32 @@ def produce_video(
     out_mp4 = cfg.out_dir / fname
 
     audio_mp3 = cfg.renderer_dir / "public" / "audio" / "master_mix.mp3"
-    render_job, voice_used = build_audio_and_render_job(cfg, director_job, audio_mp3, voice_file=voice_file, voice_name=voice_name)
+    render_job, voice_used = build_audio_and_render_job(
+        cfg,
+        director_job,
+        audio_mp3,
+        voice_file=voice_file,
+        voice_name=voice_name,
+    )
 
     job_json = cfg.renderer_dir / "src" / "data" / "render_job.json"
     job_json.write_text(json.dumps(render_job, ensure_ascii=False, indent=2), encoding="utf-8")
 
     cmd = [
-        "npx", "remotion", "render",
-        "src/index.ts", "MultiStyleReels",
+        "npx",
+        "remotion",
+        "render",
+        "src/index.ts",
+        "MultiStyleReels",
         str(out_mp4),
-        f"--browser-executable={cfg.chromium_executable}",
         f"--gl={cfg.remotion_gl}",
         f"--concurrency={cfg.remotion_concurrency}",
         "--codec=h264",
         "--crf=18",
     ]
+    if cfg.chromium_executable and Path(cfg.chromium_executable).exists():
+        cmd.append(f"--browser-executable={cfg.chromium_executable}")
+
     subprocess.run(cmd, cwd=str(cfg.renderer_dir), check=True)
-    meta = probe_mp4(out_mp4)
+    meta = qa_check_mp4(out_mp4)
     return {"mp4_path": str(out_mp4), "voice_used": voice_used, "style": director_job["style"], **meta}

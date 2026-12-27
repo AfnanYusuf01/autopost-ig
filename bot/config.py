@@ -1,0 +1,96 @@
+"""Central configuration loader — 100% Antigravity CLI (`agy`) powered, zero GEMINI_API_KEY required."""
+import os
+import shutil
+import socket
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Force IPv4 so external HTTP calls never stall on broken IPv6 routes
+_orig_getaddrinfo = socket.getaddrinfo
+
+
+def _ipv4_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
+
+
+socket.getaddrinfo = _ipv4_getaddrinfo
+
+STUDIO_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(STUDIO_ROOT / ".env", override=False)
+
+
+def _resolve_agy_bin(raw: str) -> str:
+    found = shutil.which(raw)
+    if found:
+        return found
+    home_bin = Path.home() / ".local" / "bin" / "agy"
+    if home_bin.exists():
+        return str(home_bin)
+    return raw
+
+
+@dataclass(frozen=True)
+class Config:
+    root: Path = STUDIO_ROOT
+    renderer_dir: Path = STUDIO_ROOT / "renderer"
+    out_dir: Path = STUDIO_ROOT / "out"
+    data_dir: Path = STUDIO_ROOT / "data"
+    public_media_dir: Path = STUDIO_ROOT / "data" / "public_media"
+
+    # Antigravity CLI (`agy`) — uses your signed-in Antigravity account, NO GEMINI_API_KEY needed!
+    agy_bin: str = _resolve_agy_bin(os.getenv("AGY_BIN", "agy").strip())
+    agy_model: str = os.getenv("AGY_MODEL", "gemini-helium-medium").strip()
+    agy_effort: str = os.getenv("AGY_EFFORT", "low").strip()
+    agy_timeout: int = int(os.getenv("AGY_TIMEOUT", "120") or "120")
+
+    # Local / Free zero-key audio stack
+    edge_tts_voice: str = os.getenv("EDGE_TTS_VOICE", "id-ID-ArdiNeural").strip()
+    whisper_model: str = os.getenv("WHISPER_MODEL", "base").strip()
+
+    # Brand
+    brand_handle: str = os.getenv("BRAND_HANDLE", "@devtips.ai").strip()
+    brand_niche: str = os.getenv(
+        "BRAND_NICHE",
+        "AI tools, repo GitHub viral, teknologi, dan produktivitas developer",
+    ).strip()
+
+    # Telegram
+    telegram_bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    admin_telegram_id: int = int(os.getenv("ADMIN_TELEGRAM_ID", "0") or "0")
+    daily_digest_time: str = os.getenv("DAILY_DIGEST_TIME", "").strip()
+
+    # Remotion rendering
+    remotion_gl: str = os.getenv("REMOTION_GL", "swangle").strip()
+    remotion_concurrency: int = int(os.getenv("REMOTION_CONCURRENCY", "2") or "2")
+    chromium_executable: str = os.getenv("CHROMIUM_EXECUTABLE", "/usr/bin/chromium").strip()
+
+    # Instagram dual-driver
+    ig_driver: str = os.getenv("IG_DRIVER", "graph_api").strip().lower()
+    ig_user_id: str = os.getenv("IG_USER_ID", "").strip()
+    ig_access_token: str = os.getenv("IG_ACCESS_TOKEN", "").strip()
+    meta_app_id: str = os.getenv("META_APP_ID", "").strip()
+    meta_app_secret: str = os.getenv("META_APP_SECRET", "").strip()
+    meta_webhook_verify_token: str = os.getenv("META_WEBHOOK_VERIFY_TOKEN", "changeme").strip()
+    public_base_url: str = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+
+    # Unofficial instagrapi
+    ig_username: str = os.getenv("IG_USERNAME", "").strip()
+    ig_password: str = os.getenv("IG_PASSWORD", "").strip()
+    ig_totp_secret: str = os.getenv("IG_TOTP_SECRET", "").strip()
+    ig_proxy: str = os.getenv("IG_PROXY", "").strip()
+    ig_session_file: str = os.getenv("IG_SESSION_FILE", "data/ig_session.json").strip()
+    ig_max_dms_per_hour: int = int(os.getenv("IG_MAX_DMS_PER_HOUR", "15") or "15")
+
+    # Server
+    webhook_port: int = int(os.getenv("WEBHOOK_PORT", "8080") or "8080")
+    db_path: str = os.getenv("DATABASE_PATH", "data/studio.db").strip()
+
+
+def load_config() -> Config:
+    cfg = Config()
+    cfg.out_dir.mkdir(parents=True, exist_ok=True)
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    cfg.public_media_dir.mkdir(parents=True, exist_ok=True)
+    return cfg

@@ -1,0 +1,116 @@
+{
+  "topic": "3 alasan pakai Docker di VPS untuk developer",
+  "style": "neo_brutalist",
+  "brandHandle": "@devtips.ai",
+  "caption": "Aplikasi sering error pas dipindahin ke server? Jangan-jangan lu masih deploy cara manual. Ini 3 alasan wajib pakai Docker di VPS sekarang juga! Komentar DOCKER biar gw kirim panduan lengkapnya gratis. 🚀 #Docker #VPS #DeveloperIndonesia #TipsPemrograman #DevOps",
+  "hashtags": [
+    "#Docker",
+    "#VPS",
+    "#DeveloperIndonesia",
+    "#TipsPemrograman",
+    "#DevOps"
+  ],
+  "dmKeyword": "DOCKER",
+  "dmReplyText": "Nih panduan lengkap setup Docker di VPS tanpa ribet! Akses di sini ya: [LINK]",
+  "scenes": [
+    {
+      "id": "s1",
+      "mode": "dark",
+      "pip": "hook-square",
+      "eyebrow": null,
+      "serifLead": "Kenapa masih",
+      "headline": "DEPLOY MANUAL?",
+      "subPill": null,
+      "narration": "Kenapa lu masih deploy aplikasi manual di VPS? Padahal itu cuma buang-buang waktu lu doang.",
+      "voiceStyle": "warm, confident young Indonesian male creator, neutral Jakarta accent",
+      "highlights": [
+        "deploy manual"
+      ],
+      "cardType": "big_metric",
+      "cardData": {
+        "value": "100%",
+        "caption": "Aplikasi sering beda kelakuan di server"
+      }
+    },
+    {
+      "id": "s2",
+      "mode": "light",
+      "pip": "none",
+      "eyebrow": null,
+      "serifLead": "Beda jauh",
+      "headline": "TANPA VS DENGAN",
+      "subPill": null,
+      "narration": "Alasan pertama, isolasi environment. Pakai Docker, dependensi aplikasi lu dibungkus rapi jadi satu container mandiri.",
+      "voiceStyle": "warm, confident young Indonesian male creator, neutral Jakarta accent",
+      "highlights": [
+        "isolasi environment"
+      ],
+      "cardType": "vs_compare",
+      "cardData": {
+        "left": {
+          "icon": "💥",
+          "title": "Config Rusak",
+          "badge": "Manual"
+        },
+        "right": {
+          "icon": "⚡",
+          "title": "Isolasi Bersih",
+          "badge": "Docker"
+        }
+      }
+    },
+    {
+      "id": "s3",
+      "mode": "dark",
+      "pip": "none",
+      "eyebrow": null,
+      "serifLead": null,
+      "headline": null,
+      "subPill": null,
+      "narration": "Kedua, portabilitas mutlak. Apa yang jalan mulus di laptop lu, bakal jalan persis sama tanpa drama di VPS.",
+      "voiceStyle": "warm, confident young Indonesian male creator, neutral Jakarta accent",
+      "highlights": [
+        "portabilitas mutlak"
+      ],
+      "cardType": "list_checklist",
+      "cardData": {
+        "title": "Keunggulan Utama",
+        "items": [
+          {
+            "icon": "🚀",
+            "label": "Portabilitas Tinggi",
+            "sub": "Jalan di lokal, jalan juga di VPS",
+            "badge": "Stabil"
+          },
+          {
+            "icon": "🛡️",
+            "label": "Resource Efisien",
+            "sub": "Hemat RAM dan CPU server",
+            "badge": "Ringan"
+          }
+        ],
+        "ctaPill": "Automasi Total"
+      }
+    },
+    {
+      "id": "s4",
+      "mode": "dark",
+      "pip": "outro-full",
+      "eyebrow": null,
+      "serifLead": null,
+      "headline": null,
+      "subPill": null,
+      "narration": "Mau rahasia setup Docker anti pusing di VPS? Komentar DOCKER sekarang biar gw DM panduannya.",
+      "voiceStyle": "warm, confident young Indonesian male creator, neutral Jakarta accent",
+      "highlights": [
+        "Komentar DOCKER"
+      ],
+      "cardType": "outro_cta",
+      "cardData": {
+        "keyword": "DOCKER",
+        "dmSentText": "Panduan Docker terkirim ✓",
+        "followLabel": "+ Ikuti @devtips.ai"
+      }
+    }
+  ]
+}

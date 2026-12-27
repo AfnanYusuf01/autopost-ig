@@ -1,0 +1,47 @@
+services:
+  bot:
+    build: .
+    container_name: ig-reels-bot
+    restart: unless-stopped
+    env_file: .env
+    command: python3 -m bot.cli bot
+    volumes:
+      - agy_auth:/root/.gemini
+      - ./data:/app/data
+      - ./out:/app/out
+      - ./renderer/src/data:/app/renderer/src/data
+      - ./renderer/public/audio:/app/renderer/public/audio
+    shm_size: "1gb"
+
+  webhook:
+    build: .
+    container_name: ig-reels-webhook
+    restart: unless-stopped
+    env_file: .env
+    command: python3 -m bot.cli webhook
+    expose:
+      - "8080"
+    volumes:
+      - ./data:/app/data
+      - ./out:/app/out
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: ig-reels-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${PUBLIC_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - webhook
+
+volumes:
+  agy_auth:
+  caddy_data:
+  caddy_config:

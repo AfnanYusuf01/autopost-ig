@@ -1,0 +1,7 @@
+{$DOMAIN:localhost} {
+    reverse_proxy webhook:8080
+    encode gzip
+    header {
+        X-Content-Type-Options nosniff
+    }
+}

@@ -9,6 +9,7 @@ from typing import Any
 
 from bot.config import Config
 from bot.skills.agy_client import call_agy_text, parse_json_loose
+from bot.skills.research import load_content_preferences
 
 VALID_STYLES = ("saas_editorial", "neo_brutalist", "dark_terminal")
 VALID_CARDS = (
@@ -222,6 +223,22 @@ def generate_director_job(
 
     facts_block = "\n".join(f"- {f}" for f in (verified_facts or [])) or "- Gunakan hanya pengetahuan umum yang akurat, jangan mengarang angka statistik spesifik."
     lessons_block = "\n".join(f"- {l}" for l in (growth_lessons or [])) or "- Fokus retensi 3 detik pertama, saves & shares."
+    prefs = load_content_preferences(cfg)
+    enabled_refs = [
+        a for a in (prefs.get("reference_accounts") or [])
+        if isinstance(a, dict) and a.get("enabled", True)
+    ]
+    ref_lines: list[str] = []
+    for a in enabled_refs:
+        handle = str(a.get("handle") or "").strip()
+        focus = str(a.get("focus") or "").strip()
+        if focus:
+            ref_lines.append(f"- Fokus referensi ({handle}): {focus}" if handle else f"- Fokus referensi: {focus}")
+    for note in prefs.get("editorial_notes") or []:
+        ref_lines.append(f"- {note}")
+    ref_lines.append("- ATURAN PENTING: Akun referensi hanya untuk arah bahan konten; JANGAN pernah menyebut handle akun referensi di dalam narration atau caption.")
+    prefs_block = "\n".join(ref_lines) if (enabled_refs or prefs.get("editorial_notes")) else ""
+    prefs_section = f"\nPREFERENSI REFERENSI KONTEN:\n{prefs_block}\n" if prefs_block else ""
     url_hint = f"SOURCE URL RESMI (masukkan langsung ke dmReplyText, JANGAN pakai [LINK]): {source_url}" if source_url else "Sertakan pesan DM ramah."
 
     prompt = f"""Kamu adalah Creative Director & Viral Scriptwriter Instagram Reels Indonesia terbaik (target pertumbuhan akun viral dalam 90 hari).
@@ -238,7 +255,7 @@ FAKTA TERVERIFIKASI:
 
 PELAJARAN GROWTH EVALUATOR:
 {lessons_block}
-
+{prefs_section}
 PROSES INTERNAL SEBELUM MENULIS:
 1. Buat 3 kandidat hook 0-3 detik (pattern interrupt / angka spesifik / curiosity gap).
 2. Pilih 1 hook TERKUAT untuk adegan `s1`.

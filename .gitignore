@@ -6,6 +6,9 @@ data/bin/
 data/first_*.json
 data/agy_draft.json
 data/growth_memory.json
+data/content_preferences.json
+data/models/
+data/voices/
 data/logs/
 data/public_media/*
 !data/public_media/.gitkeep
@@ -17,4 +20,5 @@ renderer/public/audio/master_mix*.mp3
 __pycache__/
 *.pyc
 .venv/
+.venv_f5/
 .DS_Store

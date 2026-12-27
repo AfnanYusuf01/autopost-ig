@@ -12,3 +12,12 @@ Gathers verified live signals without requiring any paid API keys:
 4. **International Critical Bugs / CVEs:** CISA Known Exploited Vulnerabilities JSON catalog.
 
 Feeds anti-duplicate history (21 days) and `growth_lessons` into `agy` to produce `mandatory_repo_pitch`, `breaking_tech_pitch` (with `impact_score` 0–100), and 2 backup pitches.
+
+## Content Reference Preferences (`data/content_preferences.json`)
+
+Stores curated reference accounts (e.g., `@gittrend.io`) and editorial notes used strictly as directional inspiration for open-source content curation (never copied or named in scripts/captions). Manage via:
+- `python3 -m bot.cli refs list`
+- `python3 -m bot.cli refs add <handle> --url <url> --focus <focus> [--use-as <text>] [--platform instagram]`
+- `python3 -m bot.cli refs remove <handle>`
+
+When `reference_accounts` define `github_queries`, research automatically queries GitHub Search API for matching open-source repos (`RECENT_30D` / `RECENT_90D` placeholders) and opportunistically attempts official Meta Graph API `business_discovery` (silently skipped if app permission is unavailable).

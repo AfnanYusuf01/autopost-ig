@@ -22,6 +22,8 @@ from bot.db import StudioDB
 from bot.skills.agy_client import call_agy_text, parse_json_loose
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) ig-reels-studio/2.0"
+PREFERENCES_FILENAME = "content_preferences.json"
+GRAPH_API_BASE = "https://graph.facebook.com/v21.0"
 
 RSS_FEEDS = [
     ("google_news_ai_models", "https://news.google.com/rss/search?q=(Antigravity+OR+Gemini+OR+Claude+OR+Anthropic+OR+OpenAI)+(reset+OR+release+OR+launch+OR+model+OR+update)+when:2d&hl=en-US&gl=US&ceid=US:en"),
@@ -40,6 +42,107 @@ def _http_get_text(url: str, timeout: int = 12) -> str:
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", errors="ignore")
+
+
+def load_content_preferences(cfg: Config) -> dict[str, Any]:
+    """Load persistent content-reference preferences from data/content_preferences.json."""
+    path = cfg.data_dir / PREFERENCES_FILENAME
+    default: dict[str, Any] = {"reference_accounts": [], "editorial_notes": []}
+    if not path.exists():
+        return default
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return default
+        ref_accounts = data.get("reference_accounts")
+        editorial_notes = data.get("editorial_notes")
+        return {
+            "reference_accounts": ref_accounts if isinstance(ref_accounts, list) else [],
+            "editorial_notes": [str(x).strip() for x in editorial_notes if str(x).strip()]
+            if isinstance(editorial_notes, list)
+            else [],
+        }
+    except Exception:
+        return default
+
+
+def save_content_preferences(cfg: Config, prefs: dict[str, Any]) -> None:
+    """Save content-reference preferences as formatted UTF-8 JSON."""
+    path = cfg.data_dir / PREFERENCES_FILENAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(prefs, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def fetch_ig_business_discovery_preview(cfg: Config, handle: str, limit: int = 5) -> dict[str, Any] | None:
+    """
+    Opportunistically fetch public profile/recent captions via official Meta Graph API business_discovery.
+    Returns None gracefully if credentials are missing or the app lacks business_discovery permission.
+    """
+    if cfg.ig_driver != "graph_api" or not cfg.ig_user_id or not cfg.ig_access_token:
+        return None
+    username = str(handle or "").strip().lstrip("@").split("?", 1)[0].strip("/")
+    if not username:
+        return None
+    try:
+        fields = (
+            f"business_discovery.username({username})"
+            f"{{username,biography,followers_count,media.limit({int(limit)})"
+            f"{{caption,timestamp,like_count,comments_count,permalink}}}}"
+        )
+        qs = urllib.parse.urlencode({"fields": fields, "access_token": cfg.ig_access_token})
+        raw = _http_get_text(f"{GRAPH_API_BASE}/{cfg.ig_user_id}?{qs}", timeout=12)
+        data = json.loads(raw)
+        bd = data.get("business_discovery")
+        if not isinstance(bd, dict):
+            return None
+        media_items = []
+        for m in ((bd.get("media") or {}).get("data") or [])[:limit]:
+            media_items.append(
+                {
+                    "timestamp": m.get("timestamp", ""),
+                    "likes": int(m.get("like_count", 0) or 0),
+                    "comments": int(m.get("comments_count", 0) or 0),
+                    "caption": (m.get("caption") or "").replace("\n", " ")[:180],
+                    "permalink": m.get("permalink", ""),
+                }
+            )
+        return {
+            "username": bd.get("username", username),
+            "biography": (bd.get("biography") or "")[:200],
+            "followers_count": int(bd.get("followers_count", 0) or 0),
+            "recent_media": media_items,
+        }
+    except Exception:
+        return None
+
+
+def fetch_preference_github_repos(
+    prefs: dict[str, Any],
+    recent_30d: str,
+    recent_90d: str,
+    limit_per_query: int = 4,
+) -> list[dict[str, str]]:
+    """Run GitHub Search API queries configured under enabled reference accounts."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for acc in prefs.get("reference_accounts") or []:
+        if not isinstance(acc, dict) or not acc.get("enabled", True):
+            continue
+        ref_handle = str(acc.get("handle") or "").strip()
+        for raw_q in acc.get("github_queries") or []:
+            q = str(raw_q or "").strip()
+            if not q:
+                continue
+            q = q.replace("RECENT_30D", recent_30d).replace("RECENT_90D", recent_90d)
+            for item in fetch_github_search(q, limit=limit_per_query):
+                repo_name = item.get("repo", "")
+                if not repo_name or repo_name in seen:
+                    continue
+                seen.add(repo_name)
+                enriched = dict(item)
+                enriched["ref_handle"] = ref_handle
+                out.append(enriched)
+    return out
 
 
 def fetch_github_trending(limit: int = 10, since: str = "daily") -> list[dict[str, str]]:
@@ -271,8 +374,30 @@ def run_deep_daily_research(cfg: Config, db: StudioDB | None = None, target_coun
     today_str = today_dt.strftime("%Y-%m-%d")
     day_name = ID_DAYS[today_dt.weekday()]
     is_weekend = today_dt.weekday() >= 5
+    recent_30d = (today_dt - timedelta(days=30)).strftime("%Y-%m-%d")
     recent_cutoff = (today_dt - timedelta(days=90)).strftime("%Y-%m-%d")
     n_pitches = max(4, min(8, int(target_count or 6)))
+
+    prefs = load_content_preferences(cfg)
+    ref_accounts = [
+        a for a in (prefs.get("reference_accounts") or [])
+        if isinstance(a, dict) and a.get("enabled", True)
+    ]
+    ref_accounts_context: list[dict[str, Any]] = []
+    for acc in ref_accounts:
+        entry: dict[str, Any] = {
+            "handle": acc.get("handle", ""),
+            "url": acc.get("url", ""),
+            "focus": acc.get("focus", ""),
+            "use_as": acc.get("use_as", ""),
+        }
+        if str(acc.get("platform", "instagram")).lower() == "instagram":
+            preview = fetch_ig_business_discovery_preview(cfg, str(acc.get("handle") or ""), limit=5)
+            if preview:
+                entry["ig_preview"] = preview
+        ref_accounts_context.append(entry)
+
+    oss_ref_repos = fetch_preference_github_repos(prefs, recent_30d, recent_cutoff, limit_per_query=4)
 
     trending_daily = fetch_github_trending(10, since="daily")
     trending_weekly = fetch_github_trending(6, since="weekly")
@@ -303,6 +428,8 @@ def run_deep_daily_research(cfg: Config, db: StudioDB | None = None, target_coun
         "github_daily": len(trending_daily),
         "github_weekly": len(trending_weekly),
         "github_new_ai": len(new_ai_repos),
+        "oss_reference_repos": len(oss_ref_repos),
+        "reference_accounts": len(ref_accounts),
         "hacker_news": len(hn),
         "reddit": len(reddit),
         "rss_news": len(rss_news),
@@ -315,6 +442,8 @@ def run_deep_daily_research(cfg: Config, db: StudioDB | None = None, target_coun
         "is_weekend": is_weekend,
         "min_publish_gap_minutes": cfg.min_publish_gap_minutes,
         "brand_niche": cfg.brand_niche,
+        "reference_accounts_preferences": ref_accounts_context,
+        "editorial_notes": prefs.get("editorial_notes") or [],
         "historical_post_hour_engagement_wib": hourly_eng,
         "avoid_duplicate_topics_last_21_days": recent_topics[:20],
         "growth_memory": {
@@ -327,6 +456,7 @@ def run_deep_daily_research(cfg: Config, db: StudioDB | None = None, target_coun
         "github_trending_daily": trending_daily,
         "github_trending_weekly": trending_weekly,
         "github_rising_new_ai_repos": new_ai_repos,
+        "oss_reference_github_repos": oss_ref_repos,
         "breaking_rss_news": rss_news[:24],
         "hacker_news_top": hn,
         "reddit_top": reddit,
@@ -353,6 +483,7 @@ ATURAN WAJIB:
    - Tulis alasan singkat `post_time_reason` (contoh: "Scroll pagi sebelum kerja", "Istirahat makan siang", "Prime time santai malam").
 3. Isi teks thumbnail cover tajam untuk tiap ide: `cover_kicker` (2-4 kata), `cover_headline` (2-4 kata KAPITAL), `cover_badge` (1-2 kata/angka pendek seperti "173K ★", "CVE KRITIS", "MODEL BARU").
 4. `recommended_style`: rotasikan dari `"saas_editorial"`, `"dark_terminal"`, dan `"neo_brutalist"`.
+5. Gunakan `reference_accounts_preferences` dan `oss_reference_github_repos` sebagai inspirasi kurasi repo open-source (mis. self-hosted, AI agents, UI components, workflow automation) — HANYA sebagai referensi arah bahan konten; jangan mengarang fakta dan JANGAN menyebut handle akun referensi di judul/hook/angle.
 
 Kembalikan HANYA JSON object valid dengan struktur persis:
 {{
@@ -419,9 +550,22 @@ def run_research(cfg: Config, db: StudioDB | None = None, topic: str = "") -> li
     search_hits = fetch_github_search(topic, 6) if topic.strip() else []
     hn = fetch_hacker_news_top(8)
     insights = db.get_latest_insights() if db else None
+    prefs = load_content_preferences(cfg)
+    ref_accounts_context = [
+        {
+            "handle": a.get("handle", ""),
+            "url": a.get("url", ""),
+            "focus": a.get("focus", ""),
+            "use_as": a.get("use_as", ""),
+        }
+        for a in (prefs.get("reference_accounts") or [])
+        if isinstance(a, dict) and a.get("enabled", True)
+    ]
 
     context = {
         "brand_niche": cfg.brand_niche,
+        "reference_accounts_preferences": ref_accounts_context,
+        "editorial_notes": prefs.get("editorial_notes") or [],
         "requested_topic": topic.strip() or "trending hari ini",
         "github_trending": trending,
         "github_search_hits": search_hits,

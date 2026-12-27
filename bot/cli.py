@@ -17,7 +17,12 @@ from bot.skills.growth_evaluator import (
 )
 from bot.skills.ig_manager import get_ig_driver
 from bot.skills.notifier import send_telegram_push
-from bot.skills.research import run_deep_daily_research, run_research
+from bot.skills.research import (
+    load_content_preferences,
+    run_deep_daily_research,
+    run_research,
+    save_content_preferences,
+)
 from bot.skills.video_producer import produce_video
 
 
@@ -63,6 +68,21 @@ def main() -> None:
     p_pub.add_argument("mp4_path")
     p_pub.add_argument("--caption", required=True)
     p_pub.add_argument("--cover", default="", help="Optional 1080x1920 JPEG cover thumbnail path")
+
+    p_refs = sub.add_parser("refs", help="Manage content-reference accounts in data/content_preferences.json")
+    refs_sub = p_refs.add_subparsers(dest="refs_action", required=True)
+    refs_sub.add_parser("list", help="List saved content-reference preferences")
+    p_refs_add = refs_sub.add_parser("add", help="Add or update a content-reference account")
+    p_refs_add.add_argument("handle")
+    p_refs_add.add_argument("--url", required=True)
+    p_refs_add.add_argument("--focus", required=True)
+    p_refs_add.add_argument(
+        "--use-as",
+        default="Referensi arah bahan konten (bukan copy-paste; tetap verifikasi fakta dari sumber primer)",
+    )
+    p_refs_add.add_argument("--platform", default="instagram")
+    p_refs_rm = refs_sub.add_parser("remove", help="Remove a content-reference account by handle")
+    p_refs_rm.add_argument("handle")
 
     args = parser.parse_args()
     cfg = load_config()
@@ -122,6 +142,49 @@ def main() -> None:
     elif args.cmd == "publish":
         cp = Path(args.cover) if args.cover else None
         print(json.dumps(get_ig_driver(cfg, db).publish_reel(Path(args.mp4_path), args.caption, cover_path=cp), ensure_ascii=False, indent=2))
+    elif args.cmd == "refs":
+        prefs = load_content_preferences(cfg)
+        if args.refs_action == "list":
+            print(json.dumps(prefs, ensure_ascii=False, indent=2))
+        elif args.refs_action == "add":
+            platform = str(args.platform).strip().lower()
+            handle = str(args.handle).strip()
+            if platform == "instagram" and handle and not handle.startswith("@"):
+                handle = f"@{handle}"
+            norm = handle.lstrip("@").lower()
+            accounts = prefs.get("reference_accounts") or []
+            entry = {
+                "platform": platform,
+                "handle": handle,
+                "url": str(args.url).strip(),
+                "focus": str(args.focus).strip(),
+                "use_as": str(args.use_as).strip(),
+                "enabled": True,
+            }
+            updated = False
+            for idx, existing in enumerate(accounts):
+                if isinstance(existing, dict) and str(existing.get("handle") or "").lstrip("@").lower() == norm:
+                    if existing.get("github_queries"):
+                        entry["github_queries"] = existing["github_queries"]
+                    accounts[idx] = entry
+                    updated = True
+                    break
+            if not updated:
+                accounts.append(entry)
+            prefs["reference_accounts"] = accounts
+            save_content_preferences(cfg, prefs)
+            print(json.dumps({"ok": True, "action": "updated" if updated else "added", "account": entry}, ensure_ascii=False, indent=2))
+        elif args.refs_action == "remove":
+            norm = str(args.handle).strip().lstrip("@").lower()
+            accounts = prefs.get("reference_accounts") or []
+            kept = [
+                a for a in accounts
+                if not (isinstance(a, dict) and str(a.get("handle") or "").lstrip("@").lower() == norm)
+            ]
+            removed = len(accounts) - len(kept)
+            prefs["reference_accounts"] = kept
+            save_content_preferences(cfg, prefs)
+            print(json.dumps({"ok": True, "removed": removed, "handle": args.handle}, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
